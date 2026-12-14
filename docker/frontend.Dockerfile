@@ -5,7 +5,7 @@
 # Stage 1: what the backend contributes to this image. The OpenAPI schema from its
 # serializers, which the display's TypeScript types are generated from, so they always
 # match the API the image will talk to. And the static files of the Django admin.
-FROM python:3.14-slim-trixie AS backend
+FROM python:3.15-slim-trixie AS backend
 ENV DJANGO_SETTINGS_MODULE=config.settings.production \
     PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -25,7 +25,7 @@ RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost DATABASE_URL=sqlite:/
     uv run --frozen --no-dev python manage.py collectstatic --noinput
 
 # Stage 2: the Vite build.
-FROM node:24-trixie-slim AS build
+FROM node:26-trixie-slim AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /build
 RUN corepack enable
@@ -36,7 +36,7 @@ COPY --from=backend /openapi.yaml ./openapi.yaml
 RUN pnpm openapi && pnpm build
 
 # Stage 3: rootless nginx (Debian based) with the static build and the proxy configuration.
-FROM nginxinc/nginx-unprivileged:1.30-trixie
+FROM nginxinc/nginx-unprivileged:1.31-trixie
 
 LABEL org.opencontainers.image.description="Ctrl-Alt-GG Signage display: the React screen served by nginx."
 
