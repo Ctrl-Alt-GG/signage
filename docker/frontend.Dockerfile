@@ -36,7 +36,7 @@ COPY --from=backend /openapi.yaml ./openapi.yaml
 RUN pnpm openapi && pnpm build
 
 # Stage 3: rootless nginx (Debian based) with the static build and the proxy configuration.
-FROM nginxinc/nginx-unprivileged:1.30-trixie
+FROM nginxinc/nginx-unprivileged:1.31-trixie
 
 LABEL org.opencontainers.image.description="Ctrl-Alt-GG Signage display: the React screen served by nginx."
 
