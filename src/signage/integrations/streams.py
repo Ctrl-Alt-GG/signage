@@ -11,13 +11,14 @@ replaces them at once, also when it has no live channel.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 from django.conf import settings
 
-from signage.integrations.base import Budget, IntegrationClient, media_type
+from signage.integrations.base import Budget, IntegrationClient, Snapshot, media_type
 from signage.models import Integration
 
 MAX_REDIRECTS = 3
@@ -42,7 +43,12 @@ class StreamsData(TypedDict):
 
 def _age(source: dict[str, Any]) -> float | None:
     value = source.get("age_seconds")
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or value < 0
+        or not math.isfinite(value)
+    ):
         return None
     return float(value)
 
@@ -50,6 +56,10 @@ def _age(source: dict[str, Any]) -> float | None:
 def parse_streams(payload: dict[str, Any]) -> StreamsData:
     source = payload.get("source") or {}
     status = source.get("status")
+    if (source.get("age_seconds") is not None and _age(source) is None) or not isinstance(
+        payload.get("results"), list
+    ):
+        status = "unavailable"
     live: list[Channel] = []
     for raw in payload.get("results") or []:
         # A channel whose status can't be confirmed is not shown as live.
@@ -76,25 +86,22 @@ def parse_streams(payload: dict[str, Any]) -> StreamsData:
 class StreamsClient(IntegrationClient[StreamsData]):
     kind = Integration.Kind.STREAMS
 
-    @property
-    def max_observation_age(self) -> float:
-        return settings.SIGNAGE_STREAMS_RETAIN_SECONDS
-
-    def confirms(self, data: StreamsData) -> bool:
-        return data["source_status"] in ("fresh", "stale")
-
     def reports_stale(self, data: StreamsData) -> bool:
         return data["source_status"] != "fresh"
 
-    def observation_age(
-        self, data: StreamsData, fetched_at: datetime, now: datetime
-    ) -> float | None:
-        # By Streams' count when it answered, then by this server's clock: the two clocks
-        # needn't agree, and a cached answer keeps ageing.
-        age = data.get("age_seconds")
-        if age is None:
-            return None if data["source_status"] != "fresh" else 0.0
-        return age + max(0.0, (now - fetched_at).total_seconds())
+    def observation_age(self, snapshot: Snapshot[StreamsData], now: datetime) -> float | None:
+        data = snapshot["data"]
+        if data["source_status"] not in ("fresh", "stale"):
+            return None
+        age = _age(data)
+        if age is None and (
+            data["source_status"] != "fresh" or data.get("age_seconds") is not None
+        ):
+            return None
+        # The clocks can differ. Count elapsed time locally after the upstream observation.
+        elapsed = max(0.0, (now - snapshot["fetched_at"]).total_seconds())
+        effective = (age or 0.0) + elapsed
+        return effective if effective <= settings.SIGNAGE_STREAMS_RETAIN_SECONDS else None
 
     def unavailable(self, data: StreamsData) -> StreamsData:
         return {**data, "live": [], "source_status": "unavailable"}

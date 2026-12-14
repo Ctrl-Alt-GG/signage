@@ -199,3 +199,31 @@ def test_active_announcement_ids_are_strings(client, content):
     assert results[0]["id"] == str(row.pk)
     bundle = client.get("/api/v1/screens/main/bundle/").json()
     assert [a["id"] for a in bundle["announcements"]] == [str(row.pk)]
+
+
+def test_immediate_hit_only_checks_screen_and_never_ignores_disable(
+    client, event, screen, at, monkeypatch, django_assert_num_queries, django_assert_max_num_queries
+):
+    from types import SimpleNamespace
+
+    from signage.api import views
+
+    event.phase_mode = Event.PhaseMode.MANUAL
+    event.current_phase = Phase.objects.get(key="play")
+    event.save()
+    DisplaySettings.get_solo()
+    now = at(1)
+    monkeypatch.setattr(views, "timezone", SimpleNamespace(now=lambda: now))
+    url = "/api/v1/screens/main/bundle/"
+    with django_assert_max_num_queries(12):
+        first = client.get(url)
+    assert first.status_code == 200 and first["Cache-Control"] == "no-store"
+    with django_assert_num_queries(1):
+        assert client.get(url).content == first.content
+    screen.enabled = False
+    screen.save()
+    with django_assert_num_queries(1):
+        assert client.get(url).status_code == 410
+    screen.enabled = True
+    screen.save()
+    assert client.get(url).status_code == 200

@@ -10,6 +10,7 @@ import { Stage } from "./components/Stage";
 import { announcementDisplay } from "./lib/announcements";
 import { serverNow } from "./lib/clock";
 import { UI } from "./lib/i18n";
+import { CompactSlide, DEFAULT_STAGE, rotationHeight } from "./lib/stage";
 import { useFreshPage } from "./lib/reload";
 
 const OFFLINE_AFTER_MS = 60_000;
@@ -17,7 +18,6 @@ const OFFLINE_AFTER_MS = 60_000;
 // no longer be true: the schedule's "now", the match being played. They leave the rotation
 // until an answer comes, whether the requests since have failed or are still waiting.
 const LIVE_DATA_EXPIRES_AFTER_MS = 5 * 60_000;
-const BAR_SPACE = 104;
 
 /** How often the screen asks for its bundle, as the admin sets it for the screen. */
 function refreshMs(bundle: Bundle | undefined): number {
@@ -78,6 +78,7 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
   // failed at least once, or the browser holds requests back because it is offline.
   const failing = query.isError || query.failureCount > 0 || query.fetchStatus === "paused";
   const offline = failing && sinceAnswer > OFFLINE_AFTER_MS;
+  const showOffline = offline && refused === null;
   const liveDataExpired = sinceAnswer > refreshMs(query.data) + LIVE_DATA_EXPIRES_AFTER_MS;
 
   // An announcement leaves the screen when it ends, not when the next answer says so.
@@ -98,6 +99,7 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
   const backgroundUrl = query.data?.stage.background_url ?? `${apiBase}display/background.svg`;
   const nothing = bundle ? <Notice hu={UI.hu.nothing} en={UI.en.nothing} /> : null;
 
+  const height = rotationHeight(bundle?.stage, bars.length > 0);
   let content;
   if (refused === 404) {
     // The address names a screen the admin does not have.
@@ -123,9 +125,10 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
 
   return (
     <Stage backgroundUrl={backgroundUrl} stage={query.data?.stage}>
-      <OfflineNote visible={offline && refused === null} />
+      <OfflineNote visible={showOffline} />
       {bundle ? (
         <TopRight
+          offline={showOffline}
           showClock={bundle.screen.show_clock}
           timeZone={bundle.clock.timezone}
           lang={takeover ? "both" : currentLang}
@@ -133,10 +136,10 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
       ) : null}
       <div
         className="absolute left-0 top-0 w-full"
-        style={{ bottom: bars.length > 0 ? BAR_SPACE : 0 }}
+        style={{ height }}
         data-rotation-area
       >
-        {content}
+        <CompactSlide value={height < DEFAULT_STAGE.safe.height}>{content}</CompactSlide>
       </div>
       {bars.length > 0 ? <AnnouncementBar key={bars[0]?.level} announcements={bars} /> : null}
     </Stage>

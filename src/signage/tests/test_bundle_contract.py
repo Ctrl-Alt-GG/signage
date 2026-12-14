@@ -99,3 +99,15 @@ def test_the_admin_the_import_and_the_schema_know_the_same_layouts_and_sources()
     # accepted by one and refused, or drawn as something else, by another.
     assert set(Slide.Layout.values) == lint.LAYOUTS
     assert set(Slide.Source.values) == lint.SOURCES == set(PASS_SERIALIZERS)
+
+
+def test_integration_registry_matches_sources_and_live_serializers():
+    from signage.api.serializers import LIVE_SERIALIZERS
+    from signage.integrations.registry import CLIENTS
+    from signage.models import Integration
+    from signage.rendering.bundle import LIVE_SOURCES
+
+    assert set(CLIENTS) == set(Integration.Kind) == set(LIVE_SOURCES.values())
+    assert all(kind == client.kind for kind, client in CLIENTS.items())
+    assert set(LIVE_SERIALIZERS) == set(LAYOUT_SOURCES.values()) - {"static"}
+    assert set(LIVE_SOURCES) == set(LIVE_SERIALIZERS) - {"live:clock", "live:schedule"}

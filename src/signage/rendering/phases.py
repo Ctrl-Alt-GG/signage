@@ -13,7 +13,7 @@ def resolve_phase(event: Event, now: datetime) -> Phase | None:
     if not phases:
         return None
     if event.phase_mode == Event.PhaseMode.MANUAL:
-        return event.current_phase or phases[0]
+        return next((phase for phase in phases if phase.pk == event.current_phase_id), phases[0])
     by_start = sorted(phases, key=lambda phase: (phase.boundary(event), phase.order))
     if now >= event.ends_at:
         return by_start[-1]

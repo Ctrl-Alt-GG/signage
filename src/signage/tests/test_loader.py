@@ -242,3 +242,51 @@ def test_items_that_do_not_fit_their_layout_are_refused_whatever_calls_the_loade
     with pytest.raises(lint.LintError, match="don't fit the split layout"):
         load_slides({"slides": [split]})
     assert not Slide.objects.filter(pk="split_test").exists()
+
+
+def test_identical_load_preserves_versions_items_and_makes_no_writes(db):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from signage.concurrency import row_version
+
+    load_all(settings.SIGNAGE_CONTENT_DIR)
+    before = {s.pk: row_version(s) for s in Slide.objects.prefetch_related("phases")}
+    item_ids = list(SlideItem.objects.values_list("pk", flat=True))
+    with CaptureQueriesContext(connection) as queries:
+        report = load_all(settings.SIGNAGE_CONTENT_DIR)
+    writes = [
+        q["sql"].split()[0] for q in queries if q["sql"].startswith(("UPDATE", "DELETE", "INSERT"))
+    ]
+    assert writes == []
+    assert (report.created, report.updated) == (0, 0)
+    assert before == {s.pk: row_version(s) for s in Slide.objects.prefetch_related("phases")}
+    assert item_ids == list(SlideItem.objects.values_list("pk", flat=True))
+
+
+def test_changed_items_invalidate_parent_but_only_changed_collections_are_replaced(
+    admin_client, content
+):
+    from signage.concurrency import row_version
+    from signage.tests.test_concurrent_edits import open_list
+
+    data = read_yaml(settings.SIGNAGE_CONTENT_DIR / "slides.yaml")
+    item = next(s for s in data["slides"] if s["id"] == "house_rules")
+    slide = Slide.objects.get(pk="house_rules")
+    ids = list(slide.items.values_list("pk", flat=True))
+    item["title"]["en"] = "Revised rules"
+    assert load_slides(data).updated == 1
+    item["phases"] = ["play"]
+    assert load_slides(data).updated == 1
+    assert ids == list(slide.items.values_list("pk", flat=True))
+    slide.refresh_from_db()
+    version = row_version(slide)
+    url, form, prefixes = open_list(admin_client)
+    item["items"].reverse()
+    assert load_slides(data).updated == 1
+    slide.refresh_from_db()
+    assert version != row_version(slide)
+    form[prefixes["house_rules"] + "priority"] = "32"
+    assert admin_client.post(url, form).status_code == 200
+    assert slide.items.first().text_hu == item["items"][0]["hu"]
+    assert load_slides(data).updated == 0

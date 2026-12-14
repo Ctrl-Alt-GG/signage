@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { CompactSlide } from "../lib/stage";
 import type { LiveBracketPass, MatchRow } from "../api/client";
 import { joined, pick, primaryLang, ui } from "../lib/i18n";
 import { Card, EmptyState, Footer, SectionLabel, Title } from "./common";
@@ -13,6 +15,7 @@ function Teams({ match, size }: { match: MatchRow; size: number }) {
 }
 
 export function TournamentSlide({ pass }: { pass: LiveBracketPass }) {
+  const compact = useContext(CompactSlide);
   const live = pass.live;
   const lang = primaryLang(pass.lang);
   const labels = pass.content.labels;
@@ -22,7 +25,7 @@ export function TournamentSlide({ pass }: { pass: LiveBracketPass }) {
   const results = live?.results ?? [];
   const nothing = liveMatches.length + upcoming.length + results.length === 0;
   return (
-    <div className="flex h-full flex-col gap-5">
+    <div className={`flex h-full flex-col ${compact ? "gap-[6px]" : "gap-5"}`}>
       <div className="flex items-baseline gap-6 pr-[280px]">
         <Title pass={pass} size={72} />
         {live?.name ? <span className="truncate text-[36px] text-ink-muted" data-allow-clip>{live.name}</span> : null}

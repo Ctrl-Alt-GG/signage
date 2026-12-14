@@ -28,6 +28,24 @@ screen with a live preview, and the state of each connection. Nothing else
 needs editing during an event. A screen turned off in the admin shows only
 the background.
 
+## During an event
+
+If an editable list reports a conflict, copy your intended changes before
+reloading. Check the latest values, then reapply only what still needs
+changing. One conflicting edit stops the whole submission. Rows you left
+untouched keep any changes another organizer has made. Repeating an
+unchanged content import leaves existing edit versions intact.
+
+A notice bar needs 104 pixels of the safe area. Preview a slide with a bar
+when changing the display geometry. Matching translations appear once.
+Distinct translations share the bar up to 70 characters each. Longer
+translations alternate every eight seconds. Takeovers use the whole area.
+
+If the display loses the backend, its clock makes room for an offline note.
+Check Overview for the last usable Streams observation. An unavailable
+listing means the display cannot confirm which channels are live. A fresh
+empty listing confirms no channels are live.
+
 ## Upstream systems
 
 Give each connection the system's public HTTPS address as its API root, for

@@ -333,14 +333,16 @@ def test_credentials_do_not_follow_a_redirect(content):
     assert result.data is None and elsewhere.call_count == 0
 
 
+@pytest.mark.parametrize("refusal", [401, 403])
 @respx.mock
-def test_a_tournament_bracket_refuses_is_named_with_what_to_do(content):
+def test_a_tournament_bracket_refuses_is_named_with_what_to_do(content, refusal):
     """Bracket answers a missing or private tournament as it would a bad login."""
     row = configure("bracket", BRACKET, tournament_id=7)
     respx.get(f"{BRACKET}/tournaments/7/details").mock(
-        return_value=httpx.Response(401, json={"detail": "Could not validate credentials"})
+        return_value=httpx.Response(refusal, json={"detail": "Could not validate credentials"})
     )
     result = BracketClient(row).fetch()
+    assert len(respx.calls) == 1
     assert result.data is None
     assert result.error == (
         "ValueError: Tournament 7 is not public in Bracket or does not exist: check the id and "

@@ -76,3 +76,27 @@ describe("Takeover", () => {
     expect(document.querySelector(".clamp-2")).toBeNull();
   });
 });
+
+it.each([
+  ["h", "x".repeat(70), 1],
+  ["h", "x".repeat(71), 2],
+  ["x".repeat(71), "x".repeat(71), 1],
+  ["x".repeat(71), "", 1],
+  ["h", "x".repeat(69) + "\u{10400}", 2],
+] as const)("pages resolved browser strings with lengths %s and %s", (hu, en, count) => {
+  expect(barPages([makeAnnouncement({ text: { hu, en } })])).toHaveLength(count);
+});
+
+it("refits a same-ID English-only edit in both directions", () => {
+  const bar = (en: string) => <AnnouncementBar announcements={[makeAnnouncement({ text: { hu: "Szia", en } })]} />;
+  const { container, rerender } = render(bar("Hi"));
+  const box = container.querySelector<HTMLElement>("[data-fit-text]")!;
+  Object.defineProperties(box, {
+    clientWidth: { value: 1662 },
+    scrollWidth: { get: () => box.textContent!.length > 50 ? parseFloat(box.style.fontSize) * 54 : 100 },
+  });
+  rerender(bar("W".repeat(70)));
+  expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth);
+  rerender(bar("Hi"));
+  expect(box.style.fontSize).toBe("34px");
+});

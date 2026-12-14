@@ -113,3 +113,8 @@ body,
     transition: none !important;
   }
 }
+
+@keyframes signage-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}

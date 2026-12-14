@@ -130,10 +130,13 @@ def test_confirmed_channels_stand_in_only_while_they_are_recent(streams, setting
 
 @respx.mock
 def test_repeated_answers_of_one_stale_observation_do_not_make_it_recent(streams, settings):
-    _, ask = streams
+    client, ask = streams
     settings.SIGNAGE_STREAMS_RETAIN_SECONDS = 300
     assert names(ask(answer("stale", channel(1), age=200))) == ["Stage 1"]
-    # Streams counts the age of its last check, however often it is asked.
+    # The same observation comes back two minutes later, with another two minutes of age.
+    last = cache.get(f"{client.cache_key}:last")
+    last["fetched_at"] -= timedelta(minutes=2)
+    cache.set(f"{client.cache_key}:last", last)
     result = ask(answer("stale", channel(1), age=320))
     assert result.data["live"] == [] and result.data["source_status"] == "unavailable"
 
@@ -159,3 +162,60 @@ def test_the_screen_marks_retained_channels_and_an_unavailable_source(streams, e
     cache.clear()
     gone = live_data(slide, RenderContext.load(event.starts_at), [])
     assert gone["live"] == [] and gone["stale"] and gone["source_status"] == "unavailable"
+
+
+@respx.mock
+def test_the_newest_usable_observation_drives_admin_screen_and_thumbnail(streams, settings):
+    client, ask = streams
+    settings.SIGNAGE_STREAMS_RETAIN_SECONDS = 300
+    ask(answer("fresh", channel(1), age=1))
+    remembered = cache.get(client.cache_key + ":last")
+    assert client.status()["fresh"]
+    for age in (40, 320, None, -1, True, "oops"):
+        result = ask(answer("stale", channel(2), age=age))
+        assert result.stale and names(result) == ["Stage 1"]
+        assert cache.get(client.cache_key + ":last") == remembered
+        assert client.thumbnail_source("id-1") and not client.thumbnail_source("id-2")
+        before = len(respx.calls)
+        status = client.status()
+        assert not status["fresh"] and status["last_fetch"] == remembered["fetched_at"]
+        assert len(respx.calls) == before
+    assert names(ask(answer("fresh", age=0))) == []
+    assert names(ask(answer("unavailable"))) == []
+
+
+@respx.mock
+def test_cached_fresh_without_age_expires_and_stale_is_never_fresh(streams, settings):
+    client, ask = streams
+    settings.SIGNAGE_STREAMS_RETAIN_SECONDS = 300
+    assert not ask(answer("fresh", channel(1), age=None)).stale
+    cached = cache.get(client.cache_key)
+    cached["fetched_at"] -= timedelta(seconds=301)
+    cache.set(client.cache_key, cached)
+    cache.set(client.cache_key + ":last", cached)
+    assert not client.status()["fresh"] and client.status()["error"]
+    assert client.fetch().data["source_status"] == "unavailable"
+    assert client.thumbnail_source("id-1") is None
+    assert ask(answer("stale", channel(2), age=40)).stale
+    assert not client.status()["fresh"]
+
+
+@respx.mock
+def test_observation_boundary_and_recovery_after_failure(streams, settings):
+    client, ask = streams
+    settings.SIGNAGE_STREAMS_RETAIN_SECONDS = 300
+    result = ask(answer("stale", channel(1), age=300))
+    assert names(result) == ["Stage 1"]
+    snapshot = cache.get(client.cache_key)
+    assert client.observation_age(snapshot, snapshot["fetched_at"]) == 300
+    assert (
+        client.observation_age(snapshot, snapshot["fetched_at"] + timedelta(microseconds=1)) is None
+    )
+    assert not client.status()["fresh"] and not client.thumbnail_source("id-1")
+    assert names(ask(answer("fresh", channel(2), age=5))) == ["Stage 2"]
+    failed = ask(httpx.Response(503))
+    assert failed.stale and names(failed) == ["Stage 2"]
+    assert client.status()["error"] and not client.status()["fresh"]
+    cache.delete(f"{client.cache_key}:failed")
+    assert names(ask(answer("fresh", age=0))) == []
+    assert client.status()["fresh"] and not client.thumbnail_source("id-2")

@@ -180,6 +180,7 @@ def streams(db):
 
 def _integration_form(row: Integration, **changes) -> dict:
     data = {
+        "row_version": row_version(row),
         "enabled": "on",
         "base_url": row.base_url,
         "auth_type": row.auth_type,
@@ -515,3 +516,45 @@ def test_a_failed_publication_leaves_no_announcement_on_any_screen(
     assert not Announcement.objects.exists()
     main = Screen.objects.get(slug="main")
     assert screen_announcements(main, RenderContext.load(timezone.now())) == []
+
+
+@pytest.mark.parametrize(
+    ("hu", "en", "alternating"),
+    [
+        ("h", "x" * 70, False),
+        ("h", "x" * 71, True),
+        ("x" * 71, "x" * 71, False),
+        ("x" * 71, "", False),
+        ("h", "x" * 69 + "\U00010400", True),
+    ],
+)
+def test_bar_guidance_matches_the_resolved_pair(admin_client, content, hu, en, alternating):
+    template = AnnouncementTemplate.objects.create(key="bar", text_hu=hu, text_en=en)
+    data = {"template": template.pk, "duration_minutes": 10}
+    for action in ("preview", "publish"):
+        page = admin_client.post(FROM_TEMPLATE, {**data, action: "1"}, follow=True)
+        assert ("every eight seconds" in page.content.decode()) == alternating
+    template.takeover = True
+    template.save()
+    assert (
+        "every eight seconds"
+        not in admin_client.post(FROM_TEMPLATE, {**data, "preview": "1"}).content.decode()
+    )
+
+
+def test_admin_warns_about_undersized_bar_space(admin_client, db):
+    response = admin_client.post(
+        "/admin/signage/displaysettings/",
+        {
+            "default_screen_slug": "main",
+            "stage_width": 1920,
+            "stage_height": 1080,
+            "safe_x": 96,
+            "safe_y": 204,
+            "safe_width": 1728,
+            "safe_height": 80,
+        },
+        follow=True,
+    )
+    assert "announcement bar" in response.content.decode()
+    assert DisplaySettings.get_solo().safe_height == 80

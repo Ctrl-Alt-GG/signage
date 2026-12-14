@@ -146,26 +146,14 @@ class IntegrationClient[T]:
         fingerprint = self.config.fingerprint if self.config else "none"
         return f"signage:integration:{self.kind}:{fingerprint}"
 
-    # What an answer says about itself. Projectile and Bracket answer with what they have;
-    # Streams can answer that it can't see its media server (see StreamsClient).
-
-    def confirms(self, data: T) -> bool:
-        """Whether the answer is an observation that may replace the last good one."""
-        return True
+    def observation_age(self, snapshot: Snapshot[T], now: datetime) -> float | None:
+        """Age for comparing usable answers. Only Streams reports an upstream age."""
+        return 0.0
 
     def reports_stale(self, data: T) -> bool:
-        """Whether the upstream says that its own answer is out of date."""
         return False
 
-    def observation_age(self, data: T, fetched_at: datetime, now: datetime) -> float | None:
-        """How old what the answer describes is, in seconds, when the upstream says."""
-        return None
-
-    # How long an observation may stand in, by `observation_age`. None: any age.
-    max_observation_age: float | None = None
-
     def unavailable(self, data: T) -> T:
-        """What is shown when the upstream answered but can confirm nothing at all."""
         return data
 
     def budget(self, deadline: float | None = None) -> Budget:
@@ -186,30 +174,31 @@ class IntegrationClient[T]:
 
         failure = cache.get(f"{self.cache_key}:failed")
         if failure is not None:
-            return self._last_good(failure)
+            return self._resolve(None, failure)
 
         assert self.config is not None
         if deadline is not None and self.clock() >= deadline:
-            return self._last_good("not asked: the bundle had no time left for it")
+            return self._resolve(None, "not asked: the bundle had no time left for it")
         seconds = self.config.cache_seconds
         with refresh_lock(f"{self.kind}-{self.config.fingerprint}") as acquired:
             if not acquired:
-                return self._last_good("refreshing")
+                return self._resolve(None, "refreshing")
             # Another worker may have finished between the cache lookup and this lock.
             if cached := cache.get(self.cache_key):
                 return self._resolve(cached)
             if failure := cache.get(f"{self.cache_key}:failed"):
-                return self._last_good(failure)
+                return self._resolve(None, failure)
             if not cache.add(f"{self.cache_key}:fetching", True, seconds):
-                return self._last_good("refreshing")
+                return self._resolve(None, "refreshing")
 
             try:
                 data = self._request(self.budget(deadline))
                 payload: Snapshot[T] = {"data": data, "fetched_at": datetime.now(UTC)}
-                cache.set(self.cache_key, payload, seconds)
-                if self.confirms(data):
+                result = self._resolve(payload, now=payload["fetched_at"])
+                if result.data is data:
                     cache.set(f"{self.cache_key}:last", payload, settings.SIGNAGE_LAST_GOOD_SECONDS)
-                return self._resolve(payload)
+                cache.set(self.cache_key, payload, seconds)
+                return result
             except EXPECTED_ERRORS as error:
                 problem = describe(error, self.config.base_url)
                 log.warning("%s upstream failed: %s", self.kind, problem)
@@ -220,31 +209,34 @@ class IntegrationClient[T]:
             finally:
                 cache.delete(f"{self.cache_key}:fetching")
 
-    def _usable(self, payload: Snapshot[T]) -> bool:
-        if self.max_observation_age is None:
-            return True
-        age = self.observation_age(payload["data"], payload["fetched_at"], datetime.now(UTC))
-        return age is not None and age <= self.max_observation_age
-
-    def _resolve(self, payload: Snapshot[T]) -> Result[T]:
-        """What an answer amounts to: itself while it confirms something recent enough, and
-        otherwise the last good answer, as for a failure."""
-        data = payload["data"]
-        if self.confirms(data) and self._usable(payload):
-            return Result(data, self.reports_stale(data), payload["fetched_at"])
-        return self._last_good(UNCONFIRMED, unconfirmed=data)
+    def _resolve(
+        self, current: Snapshot[T] | None, error: str | None = None, *, now: datetime | None = None
+    ) -> Result[T]:
+        """Select an observation for both display and status. Only a selected current
+        answer can replace the last good one. An older reply can arrive after a newer one."""
+        now = now or datetime.now(UTC)
+        age = self.observation_age(current, now) if current else None
+        if age != 0:
+            previous = cache.get(f"{self.cache_key}:last")
+            if previous:
+                previous_age = self.observation_age(previous, now)
+                if previous_age is not None and (age is None or previous_age < age):
+                    return Result(
+                        previous["data"],
+                        True,
+                        previous["fetched_at"],
+                        error or (UNCONFIRMED if current else None),
+                    )
+        if current:
+            data = current["data"]
+            if age is not None:
+                return Result(data, self.reports_stale(data), current["fetched_at"])
+            return Result(self.unavailable(data), True, None, UNCONFIRMED)
+        return Result(None, True, None, error)
 
     def _failed(self, error: str, seconds: int) -> Result[T]:
         cache.set(f"{self.cache_key}:failed", error, seconds)
-        return self._last_good(error)
-
-    def _last_good(self, error: str, *, unconfirmed: T | None = None) -> Result[T]:
-        last = cache.get(f"{self.cache_key}:last")
-        if last is not None and self._usable(last):
-            return Result(last["data"], True, last["fetched_at"], error)
-        if unconfirmed is not None:
-            return Result(self.unavailable(unconfirmed), True, None, error)
-        return Result(None, True, None, error)
+        return self._resolve(None, error)
 
     def _request(self, budget: Budget) -> T:
         raise NotImplementedError
@@ -317,19 +309,18 @@ class IntegrationClient[T]:
 
     def status(self) -> dict[str, Any]:
         """For the admin overview: configuration and freshness in one dict."""
-        cached = cache.get(self.cache_key)
-        last = cache.get(f"{self.cache_key}:last")
-        confirmed = cached is not None and self.confirms(cached["data"])
-        error = cache.get(f"{self.cache_key}:failed")
-        if cached is not None and not confirmed:
-            error = UNCONFIRMED
+        result = (
+            self._resolve(cache.get(self.cache_key), cache.get(f"{self.cache_key}:failed"))
+            if self.enabled
+            else Result(None, True, None)
+        )
         return {
             "kind": self.kind,
             "enabled": self.enabled,
             "base_url": self.config.base_url if self.config else "",
-            "fresh": confirmed,
-            "last_fetch": (cached or last or {}).get("fetched_at"),
-            "error": None if confirmed else error,
+            "fresh": not result.stale,
+            "last_fetch": result.fetched_at,
+            "error": result.error,
         }
 
 

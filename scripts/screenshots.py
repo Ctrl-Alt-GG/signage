@@ -111,10 +111,34 @@ CHECK_JS = """
     }
     return rect;
   };
+  const rotation = area.querySelector('[data-rotation-area]').getBoundingClientRect();
+  const chrome = [...area.querySelectorAll('[data-chrome]')];
+  const overlaps = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > tolerance &&
+    Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > tolerance;
+  const checkBox = (rect, el, label) => {
+    const owner = el.closest('[data-chrome]');
+    const bounds = owner ? area.getBoundingClientRect() : rotation;
+    const over = Math.max(bounds.left - rect.left, bounds.top - rect.top,
+                          rect.right - bounds.right, rect.bottom - bounds.bottom);
+    if (over > tolerance) errors.push(`${label} outside its area by ${Math.round(over)}px`);
+    for (const other of chrome) {
+      if (other !== owner && overlaps(rect, other.getBoundingClientRect())) {
+        errors.push(`${label} overlaps ${other.dataset.chrome}`);
+      }
+    }
+  };
+  for (const image of root.querySelectorAll('svg[height="360"]')) {
+    checkBox(image.parentElement.getBoundingClientRect(), image, "QR panel");
+    if (!image.checkVisibility() || image.getBoundingClientRect().width < 360 - tolerance ||
+        image.getBoundingClientRect().height < 360 - tolerance) errors.push('QR code shrank');
+  }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
     if (!node.textContent.trim()) continue;
+    if (!node.parentElement.checkVisibility({opacityProperty:true,visibilityProperty:true})) {
+      errors.push(`hidden text: ${node.textContent.trim().slice(0,40)}`);
+    }
     const clip = clipRect(node);
     const allowClip = Boolean(node.parentElement.closest('[data-allow-clip]'));
     const range = document.createRange();
@@ -129,6 +153,7 @@ CHECK_JS = """
         errors.push(`text clipped by its box: "${snippet}" (${Math.round(clippedBy)}px)`);
       }
       if (right - left <= 1 || bottom - top <= 1) continue;
+      checkBox({left, top, right, bottom}, node.parentElement, node.textContent.trim().slice(0,40));
       const x1 = left - stageRect.left, y1 = top - stageRect.top;
       const x2 = right - stageRect.left, y2 = bottom - stageRect.top;
       if (x1 < safe.left - tolerance || y1 < safe.top - tolerance ||
@@ -315,6 +340,55 @@ LIVE_STATES = {
 }
 
 
+def check_live_translation(page, args, failures: list[str]) -> None:
+    """Refit both directions on the same display, without recreating the announcement."""
+    current = {"hu": "Vacsora", "en": "Dinner"}
+    disconnected = False
+
+    def with_message(route):
+        if disconnected:
+            route.fulfill(status=503, json={})
+            return
+        response = route.fetch()
+        bundle = response.json()
+        bundle["screen"]["refresh_seconds"] = 1
+        bundle["announcements"] = [
+            {
+                "id": "live",
+                "level": "info",
+                "takeover": False,
+                "text": current,
+                "ends_at": None,
+            }
+        ]
+        route.fulfill(response=response, json=bundle)
+
+    page.clock.install()
+    page.route(BUNDLE_ROUTE, with_message)
+    page.goto(f"{args.base_url}/display/{args.screen}/?preview={args.announcement_slide}&lang=both")
+    bar = page.locator('[data-chrome="announcement"] [data-fit-text]')
+    bar.wait_for()
+    page.evaluate("document.fonts.ready")
+    for value in ("Dinner", "W" * 70, "Dinner"):
+        current["en"] = value
+        bar.get_by_text(value, exact=True).wait_for(timeout=5000)
+        fits = bar.evaluate("""el => el.scrollWidth <= el.clientWidth + 1 &&
+            el.scrollHeight <= el.clientHeight + 1""")
+        if not fits or (value == "Dinner" and bar.evaluate("el => el.style.fontSize") != "34px"):
+            failures.append("announcement did not refit after English edit")
+
+    # The clock and the offline note share a corner during a failed poll.
+    disconnected = True
+    page.clock.fast_forward(70_000)
+    note = page.locator('[data-chrome="offline"]')
+    note.wait_for(timeout=5000)
+    result = page.evaluate(CHECK_JS, {"safe": SAFE, "tolerance": TOLERANCE, "within": None})
+    failures.extend(f"offline: {error}" for error in result["errors"])
+    disconnected = False
+    note.wait_for(state="detached", timeout=10_000)
+    page.unroute(BUNDLE_ROUTE)
+
+
 def check_announcements(page, args, out: Path, failures: list[str]) -> int:
     """Show each announcement on a screen and check that all of its text can be read."""
     cases = announcement_cases()
@@ -344,7 +418,12 @@ def check_announcements(page, args, out: Path, failures: list[str]) -> int:
             continue
         page.evaluate("document.fonts.ready")
         # A long text in the bar comes one language after the other.
-        paged = not case["takeover"] and max(map(len, case["text"].values())) > 70
+        hu, en = case["text"]["hu"], case["text"]["en"] or case["text"]["hu"]
+        paged = (
+            not case["takeover"]
+            and hu != en
+            and max(len(s.encode("utf-16-le")) // 2 for s in (hu, en)) > 70
+        )
         for part in ("hu", "en") if paged else ("",):
             page.wait_for_timeout(600 if part in ("", "hu") else BAR_PAGE_MS)
             suffix = f"-{part}" if part else ""
@@ -404,11 +483,22 @@ def main() -> int:
             browser = playwright.chromium.launch(executable_path=path)
         page = browser.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
         live: dict = {}
+        expected: dict = {}
+        bar = {
+            "id": "notice",
+            "ends_at": None,
+            "level": "info",
+            "takeover": False,
+            "text": {"hu": "Vacsora", "en": "Dinner"},
+        }
+        with_bar = False
 
         def with_live(route):
             response = route.fetch()
             bundle = response.json()
+            bundle["announcements"] = [bar] if with_bar else []
             for pass_ in bundle["passes"]:
+                expected.update(pass_["content"])
                 if pass_["source"] in live:
                     pass_["live"] = live[pass_["source"]]
             route.fulfill(response=response, json=bundle)
@@ -425,25 +515,54 @@ def main() -> int:
                     live[source] = data
                 name = f"{slide}-{state}" if state else slide
                 for lang in langs:
-                    url = f"{args.base_url}/display/{args.screen}/?preview={slide}&lang={lang}"
-                    page.goto(url, wait_until="networkidle")
-                    try:
-                        page.wait_for_selector("[data-slide]", timeout=10_000)
-                    except PlaywrightError:
-                        failures.append(f"{name}/{lang}: no slide rendered")
-                        page.screenshot(path=str(out / f"{name}-{lang}.png"))
-                        continue
-                    page.evaluate("document.fonts.ready")
-                    page.wait_for_timeout(600)
-                    page.screenshot(path=str(out / f"{name}-{lang}.png"))
-                    result = page.evaluate(
-                        CHECK_JS, {"safe": SAFE, "tolerance": TOLERANCE, "within": None}
-                    )
-                    for error in result["errors"]:
-                        failures.append(f"{name}/{lang}: {error}")
+                    without_bar = ""
+                    for with_bar in (False, True):
+                        variant = name + ("-bar" if with_bar else "")
+                        url = f"{args.base_url}/display/{args.screen}/?preview={slide}&lang={lang}"
+                        page.goto(url, wait_until="domcontentloaded")
+                        try:
+                            page.wait_for_selector("[data-slide]", timeout=10_000)
+                        except PlaywrightError:
+                            failures.append(f"{variant}/{lang}: no slide rendered")
+                            page.screenshot(path=str(out / f"{variant}-{lang}.png"))
+                            continue
+                        page.evaluate("document.fonts.ready")
+                        page.wait_for_timeout(250)
+                        if with_bar and "Dinner" not in page.inner_text("[data-safe-area]"):
+                            failures.append(f"{variant}/{lang}: bar missing")
+                        visible = page.locator("[data-slide]").inner_text()
+                        if (
+                            expected.get("link")
+                            and expected["link"].get("qr_payload")
+                            and not page.locator('[data-slide] svg[height="360"]').is_visible()
+                        ):
+                            failures.append(f"{variant}/{lang}: QR code missing")
+                        if (
+                            slide == "power_network"
+                            and page.locator("[data-slide] li").count() != 6
+                        ):
+                            failures.append(f"{variant}/{lang}: missing rule")
+                        if slide == "wifi":
+                            credentials = expected["wifi_credentials"]
+                            for value in [*credentials.values(), *expected["body"].values()]:
+                                if value and value not in visible:
+                                    failures.append(f"{variant}/{lang}: Wi-Fi copy incomplete")
+                        if not visible.strip():
+                            failures.append(f"{variant}/{lang}: slide is empty")
+                        if with_bar and visible != without_bar and source != "live:clock":
+                            failures.append(f"{variant}/{lang}: visible copy changed under bar")
+                        if not with_bar:
+                            without_bar = visible
+                        page.screenshot(path=str(out / f"{variant}-{lang}.png"))
+                        result = page.evaluate(
+                            CHECK_JS, {"safe": SAFE, "tolerance": TOLERANCE, "within": None}
+                        )
+                        for error in result["errors"]:
+                            failures.append(f"{variant}/{lang}: {error}")
         page.unroute(BUNDLE_ROUTE)
         if not args.skip_announcements:
             announcements = check_announcements(page, args, out, failures)
+            check_live_translation(page, args, failures)
         browser.close()
 
     print(

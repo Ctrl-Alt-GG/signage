@@ -102,6 +102,47 @@ describe("Rotation", () => {
     expect(showing(onPassChange)).toBe("b");
   });
 
+  it("restarts timing and progress only for changed durations and visible keys", async () => {
+    const changed = vi.fn();
+    const deck = (ms: number, title: string) => {
+      const first = makePass("a", { duration_ms: ms });
+      first.content.title.hu = title;
+      return <Rotation passes={[first, makePass("b")]} onPassChange={changed}
+        frozen={false} showProgress empty={null} />;
+    };
+    const progress = () => document.querySelector<HTMLElement>('[data-chrome="progress"] > div')!;
+    const view = render(deck(5000, "Original"));
+    await wait(3000);
+    const initial = progress();
+    view.rerender(deck(5000, "Updated"));
+    expect(screen.getByText("Updated")).toBeInTheDocument();
+    expect(progress()).toBe(initial);
+    view.rerender(deck(7000, "Updated"));
+    const restarted = progress();
+    expect(restarted).not.toBe(initial);
+    expect(restarted.style.animation).toContain("signage-progress");
+    await wait(6999);
+    expect(showing(changed)).toBe("a");
+    await wait(1);
+    expect(showing(changed)).toBe("b");
+    expect(progress()).not.toBe(restarted);
+  });
+
+  it("keeps the active key after reordering and falls back after removal", async () => {
+    const changed = vi.fn();
+    const a = makePass("a"), b = makePass("b"), c = makePass("c");
+    const view = render(rotation([a, b, c], changed));
+    await wait(5000);
+    expect(showing(changed)).toBe("b");
+    view.rerender(rotation([c, a, b], changed));
+    await wait(0);
+    expect(showing(changed)).toBe("b");
+    view.rerender(rotation([c, a], changed));
+    await wait(0);
+    expect(["a", "c"]).toContain(showing(changed));
+    expect(screen.queryByText("Cím b")).not.toBeInTheDocument();
+  });
+
   it("shows all four live matches within one cycle without a poll restarting the pages", async () => {
     const page = (number: number, ids: [number, number]) => makePass("tournament_live", {
       key: `tournament_live:hu:page-${number}`,

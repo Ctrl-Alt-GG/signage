@@ -11,6 +11,7 @@ rows created or edited in the admin never are.
 from __future__ import annotations
 
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from decimal import Decimal
@@ -120,32 +121,46 @@ def _was_removed(model, key: str, report: Report, label: str, *, overwrite: bool
     return True
 
 
-def _seed_row(model, report: Report, label: str, lookup: dict, values: dict, *, overwrite: bool):
-    """Create or update one seeded row. A row saved in the admin keeps its values unless
-    `overwrite` is requested; a row the seed touches goes back to the seed origin. The row is
-    read with a lock, so an organizer's change saved meanwhile is seen, and one saved after
-    this read waits for the import and then lands on top of it."""
-    existing = locked(model.objects.filter(**lookup))
-    if existing and existing.origin == Origin.ADMIN and not overwrite:
+def _locked_rows(model, keys: set[str], *, prune: bool):
+    """Lock in the same order as an admin list save, independent of file or screen order."""
+    rows = model.objects.order_by("pk").select_for_update()
+    if not prune:
+        rows = rows.filter(**{f"{model.seed_key_field}__in": keys})
+    if model is Slide:
+        rows = rows.prefetch_related("phases", "items")
+    return {row.seed_key: row for row in rows}
+
+
+def _changed_fields(row, before) -> list[str]:
+    return [
+        field.name
+        for field in row._meta.concrete_fields
+        if field.value_from_object(row) != field.value_from_object(before)
+    ]
+
+
+def _seed_row(model, rows, report: Report, label: str, key: str, values: dict, *, overwrite: bool):
+    """Only eligible parents allow child edits. Validate a copy even when nothing changes."""
+    existing = rows.get(key)
+    if existing is not None and existing.origin == Origin.ADMIN and not overwrite:
         report.skipped.append(label)
-        return existing
-    if existing is None and _was_removed(
-        model, str(next(iter(lookup.values()))), report, label, overwrite=overwrite
-    ):
-        return None
-    row = existing or model(**lookup)
+        return None, False
+    if existing is None and _was_removed(model, key, report, label, overwrite=overwrite):
+        return None, False
+    row = copy(existing) if existing else model(**{model.seed_key_field: key})
     for attr, value in values.items():
         setattr(row, attr, value)
     row.origin = Origin.SEED
-    # The database would refuse a text that is too long with an error of its own, or keep
-    # it, depending on which database it is. This says which field of which row it is.
     row.full_clean()
-    row.save()
-    if existing:
+    if existing is None:
+        row.save()
+        report.created += 1
+    elif changed := _changed_fields(row, existing):
+        row.save(update_fields=[*changed, "updated_at"])
         report.updated += 1
     else:
-        report.created += 1
-    return row
+        return row, False
+    return row, True
 
 
 def _prune(model, report: Report, label: str, keys: set[str], *, prune: bool) -> None:
@@ -157,7 +172,8 @@ def _prune(model, report: Report, label: str, keys: set[str], *, prune: bool) ->
     gone = model.objects.filter(origin=Origin.SEED).exclude(**{f"{field_name}__in": keys})
     for row in gone:
         report.removed.append(f"{label} {row.seed_key}")
-    gone.delete()
+    if gone:
+        gone.delete()
 
 
 @transaction.atomic
@@ -167,6 +183,8 @@ def load_event(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
     event = locked(Event.objects.filter(pk=Event.get_solo().pk))
     assert event is not None
     if event.origin != Origin.ADMIN or overwrite:
+        original = event
+        event = copy(event)
         ev, venue, wifi = data["event"], data["venue"], data["wifi"]
         event.name = ev["name"]
         event.tagline = ev.get("tagline", "")
@@ -190,18 +208,23 @@ def load_event(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
         event.organizers = list(data.get("organizers", []))
         event.origin = Origin.SEED
         event.full_clean()
-        event.save()
+        changed = _changed_fields(event, original)
+        if changed:
+            event.save(update_fields=changed)
         report.created += int(is_new)
-        report.updated += int(not is_new)
+        report.updated += int(bool(changed) and not is_new)
     else:
         report.skipped.append("event (use --overwrite to replace the admin values)")
 
+    keys = {phase["key"] for phase in data["phases"]}
+    rows = _locked_rows(Phase, keys, prune=prune)
     for order, phase in enumerate(data["phases"]):
         _seed_row(
             Phase,
+            rows,
             report,
             f"phase {phase['key']}",
-            {"key": phase["key"]},
+            phase["key"],
             {
                 "name_hu": phase["hu"],
                 "name_en": phase["en"],
@@ -211,24 +234,28 @@ def load_event(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
             },
             overwrite=overwrite,
         )
-    _prune(Phase, report, "phase", {phase["key"] for phase in data["phases"]}, prune=prune)
+    _prune(Phase, report, "phase", keys, prune=prune)
     event.refresh_from_db()
     if event.current_phase is None:
         event.current_phase = Phase.objects.order_by("order").first()
-        event.save(update_fields=["current_phase"])
+        if event.current_phase:
+            event.save(update_fields=["current_phase"])
     return report
 
 
 @transaction.atomic
 def load_games(data: dict, *, overwrite: bool = False, prune: bool = False) -> Report:
     report = Report()
+    keys = {game["slug"] for game in data["games"]}
+    rows = _locked_rows(Game, keys, prune=prune)
     for game in data["games"]:
         color = game.get("color") or {}
         _seed_row(
             Game,
+            rows,
             report,
             f"game {game['slug']}",
-            {"slug": game["slug"]},
+            game["slug"],
             {
                 "name": game["name"],
                 "short": game.get("short") or game["name"],
@@ -240,7 +267,7 @@ def load_games(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
             },
             overwrite=overwrite,
         )
-    _prune(Game, report, "game", {game["slug"] for game in data["games"]}, prune=prune)
+    _prune(Game, report, "game", keys, prune=prune)
     return report
 
 
@@ -248,14 +275,17 @@ def load_games(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
 def load_schedule(data: dict, *, overwrite: bool = False, prune: bool = False) -> Report:
     report = Report()
     games = {g.slug: g for g in Game.objects.all()}
+    keys = {entry["key"] for entry in data["entries"]}
+    rows = _locked_rows(ScheduleEntry, keys, prune=prune)
     for order, entry in enumerate(data["entries"]):
         title = _bilingual(entry, "title")
         note = _bilingual(entry, "note")
         _seed_row(
             ScheduleEntry,
+            rows,
             report,
             f"schedule {entry['key']}",
-            {"key": entry["key"]},
+            entry["key"],
             {
                 "time": _parse_time(entry["time"]),
                 "day_offset": int(entry.get("day_offset", 0)),
@@ -270,7 +300,6 @@ def load_schedule(data: dict, *, overwrite: bool = False, prune: bool = False) -
             },
             overwrite=overwrite,
         )
-    keys = {entry["key"] for entry in data["entries"]}
     _prune(ScheduleEntry, report, "schedule", keys, prune=prune)
     return report
 
@@ -290,7 +319,9 @@ def _slide_defaults(data: dict, defaults: dict, order: int) -> dict:
     for key in ("kicker", "title", "body", "footer", "empty"):
         for lang, text in _bilingual(data, key).items():
             values[f"{key}_{lang}"] = text
-    for index, column in enumerate(data.get("columns", [])[:2], start=1):
+    columns = data.get("columns", [])
+    for index in (1, 2):
+        column = columns[index - 1] if len(columns) >= index else {}
         for lang, text in _bilingual(column, "title").items():
             values[f"column{index}_title_{lang}"] = text
     for group in ("columns_labels", "sections"):
@@ -304,32 +335,20 @@ def _slide_defaults(data: dict, defaults: dict, order: int) -> dict:
     return values
 
 
-def _replace_items(slide: Slide, data: dict) -> None:
-    slide.items.all().delete()
-    rows: list[SlideItem] = []
-    for order, item in enumerate(data.get("items", [])):
-        rows.append(
-            SlideItem(
-                slide=slide,
-                column=1,
-                order=order,
-                text_hu=item["hu"],
-                text_en=item["en"],
-                icon=item.get("icon", ""),
-            )
+def _slide_items(slide: Slide, data: dict) -> list[SlideItem]:
+    groups = [(1, data), *enumerate(data.get("columns", [])[:2], start=1)]
+    rows = [
+        SlideItem(
+            slide=slide,
+            column=column,
+            order=order,
+            text_hu=item["hu"],
+            text_en=item["en"],
+            icon=item.get("icon", ""),
         )
-    for column, column_data in enumerate(data.get("columns", [])[:2], start=1):
-        for order, item in enumerate(column_data.get("items", [])):
-            rows.append(
-                SlideItem(
-                    slide=slide,
-                    column=column,
-                    order=order,
-                    text_hu=item["hu"],
-                    text_en=item["en"],
-                    icon=item.get("icon", ""),
-                )
-            )
+        for column, group in groups
+        for order, item in enumerate(group.get("items", []))
+    ]
     for row in rows:
         row.full_clean(exclude=["slide"])
     # As the admin checks it (lint.item_limits), whatever called the loader.
@@ -337,7 +356,11 @@ def _replace_items(slide: Slide, data: dict) -> None:
     counts = Counter(row.column for row in rows)
     if set(counts) - columns or any(count > maximum for count in counts.values()):
         raise lint.LintError(f"slide {slide.key}: its items don't fit the {slide.layout} layout")
-    SlideItem.objects.bulk_create(rows)
+    return rows
+
+
+def _item_values(items):
+    return [(i.column, i.order, i.text_hu, i.text_en, i.icon) for i in items]
 
 
 @transaction.atomic
@@ -345,51 +368,60 @@ def load_slides(data: dict, *, overwrite: bool = False, prune: bool = False) -> 
     report = Report()
     defaults = data.get("defaults", {})
     phases = {p.key: p for p in Phase.objects.all()}
+    keys = {slide["id"] for slide in data["slides"]}
+    rows = _locked_rows(Slide, keys, prune=prune)
     for order, slide_data in enumerate(data["slides"]):
         key = slide_data["id"]
-        # Locked, as in `_seed_row`: the slide's items and phases are replaced under it too.
-        existing = locked(Slide.objects.filter(pk=key))
-        if existing and existing.origin == Origin.ADMIN and not overwrite:
-            report.skipped.append(f"slide {key}")
+        slide, saved = _seed_row(
+            Slide,
+            rows,
+            report,
+            f"slide {key}",
+            key,
+            _slide_defaults(slide_data, defaults, order),
+            overwrite=overwrite,
+        )
+        if slide is None:
             continue
-        if existing is None and _was_removed(
-            Slide, key, report, f"slide {key}", overwrite=overwrite
-        ):
-            continue
-        values = _slide_defaults(slide_data, defaults, order)
-        values["origin"] = Origin.SEED
-        if existing:
-            for attr, value in values.items():
-                setattr(existing, attr, value)
-            slide = existing
-            report.updated += 1
-        else:
-            slide = Slide(key=key, **values)
-            report.created += 1
-        slide.full_clean(exclude=["phases"])
-        slide.save()
-        wanted = slide_data.get("phases")
-        if wanted != "all" and (missing := set(wanted) - phases.keys()):
+        wanted = set() if slide.all_phases else set(slide_data["phases"])
+        if missing := wanted - phases.keys():
             report.warnings.append(
                 f"slide {key}: phases deleted in the admin are omitted: "
                 f"{', '.join(sorted(missing))}"
             )
-        slide.phases.set([] if wanted == "all" else [phases[k] for k in wanted if k in phases])
-        _replace_items(slide, slide_data)
-    _prune(Slide, report, "slide", {slide["id"] for slide in data["slides"]}, prune=prune)
+        wanted &= phases.keys()
+        items = _slide_items(slide, slide_data)
+        change_phases = wanted != ({p.key for p in slide.phases.all()} if key in rows else set())
+        change_items = _item_values(items) != (
+            _item_values(slide.items.all()) if key in rows else []
+        )
+        if not saved and (change_items or change_phases):
+            # Reverse items have no version of their own in an open slide edit.
+            slide.save(update_fields=["updated_at"])
+            report.updated += 1
+        if change_phases:
+            slide.phases.set([phases[k] for k in sorted(wanted)])
+        if change_items:
+            if key in rows:
+                slide.items.all().delete()
+            SlideItem.objects.bulk_create(items)
+    _prune(Slide, report, "slide", keys, prune=prune)
     return report
 
 
 @transaction.atomic
 def load_announcements(data: dict, *, overwrite: bool = False, prune: bool = False) -> Report:
     report = Report()
+    keys = {template["key"] for template in data["templates"]}
+    rows = _locked_rows(AnnouncementTemplate, keys, prune=prune)
     for template in data["templates"]:
         text = _bilingual(template, "text")
         _seed_row(
             AnnouncementTemplate,
+            rows,
             report,
             f"template {template['key']}",
-            {"key": template["key"]},
+            template["key"],
             {
                 "level": template["level"],
                 "takeover": bool(template.get("takeover", False)),
@@ -398,7 +430,6 @@ def load_announcements(data: dict, *, overwrite: bool = False, prune: bool = Fal
             },
             overwrite=overwrite,
         )
-    keys = {template["key"] for template in data["templates"]}
     _prune(AnnouncementTemplate, report, "template", keys, prune=prune)
     return report
 

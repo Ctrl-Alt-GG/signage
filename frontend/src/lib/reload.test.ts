@@ -50,18 +50,18 @@ describe("reloading a kiosk", () => {
     const reload = vi.fn();
     const loaded = page("index-AbC123.js");
     serve(() => Promise.resolve(new Response(loaded)));
-    expect(await reloadWhenDue(HOUR, loaded, reload)).toBe(false);
-    expect(await reloadWhenDue(7 * HOUR, loaded, reload)).toBe(true);
+    expect(await reloadWhenDue(HOUR, buildOf(loaded), reload)).toBe(false);
+    expect(await reloadWhenDue(7 * HOUR, buildOf(loaded), reload)).toBe(true);
 
     serve(() => Promise.resolve(new Response(page("index-XyZ789.js"))));
-    expect(await reloadWhenDue(HOUR, loaded, reload)).toBe(true);
+    expect(await reloadWhenDue(HOUR, buildOf(loaded), reload)).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
   });
 
   it("leaves an old page running while the server cannot serve a new one", async () => {
     const reload = vi.fn();
     serve(() => Promise.reject(new TypeError("Failed to fetch")));
-    expect(await reloadWhenDue(7 * HOUR, page("index-AbC123.js"), reload)).toBe(false);
+    expect(await reloadWhenDue(7 * HOUR, buildOf(page("index-AbC123.js")), reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
   });
 
@@ -75,4 +75,10 @@ describe("reloading a kiosk", () => {
     expect(await reloading).toBe(false);
     expect(reload).not.toHaveBeenCalled();
   });
+});
+
+it("tracks only entry scripts, ignoring lazy chunks and asset references", () => {
+  const withIcons = page("index-abc.js") +
+    '<link rel="modulepreload" href="/assets/dynamic-xyz.js"><p>/assets/text.js</p>';
+  expect(buildOf(withIcons)).toBe("/assets/index-abc.js");
 });

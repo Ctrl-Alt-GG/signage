@@ -8,9 +8,8 @@ import { Progress } from "./Chrome";
 import { SlidePass } from "./SlidePass";
 
 /** Rotates the passes with Embla and a crossfade. Each pass is shown for its own
-    duration, which is read when the pass comes up: a duration edited in the admin applies
-    the next time round, and a pass added later is timed like any other. When the bundle
-    changes, the carousel re-initialises and resumes on the pass that was showing.
+    duration. Editing the visible duration restarts its timer and progress bar.
+    Reordering preserves the pass that was showing if it is still in the rotation.
 
     A pass that fails to render is left out of the rotation instead of taking the screen
     down, and is tried again when its data changes. */
@@ -55,12 +54,13 @@ export function Rotation({
     };
     const reinit = () => {
       const wanted = shown.findIndex((pass) => pass.key === lastKey.current);
-      if (wanted >= 0 && wanted !== embla.selectedScrollSnap()) embla.scrollTo(wanted, true);
+      const target = wanted < 0 ? 0 : wanted;
+      if (target !== embla.selectedScrollSnap()) embla.scrollTo(target, true);
       select();
     };
     embla.on("select", select);
     embla.on("reInit", reinit);
-    select();
+    reinit();
     return () => {
       embla.off("select", select);
       embla.off("reInit", reinit);

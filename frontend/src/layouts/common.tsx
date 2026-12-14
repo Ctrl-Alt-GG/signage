@@ -1,5 +1,8 @@
-import { DynamicIcon, type IconName } from "lucide-react/dynamic";
-import type { ReactNode } from "react";
+import type { IconName } from "lucide-react/dynamic";
+import { lazy, Suspense, useContext, type ReactNode } from "react";
+import { ErrorBoundary } from "react-error-boundary";
+import { CompactSlide } from "../lib/stage";
+import { FitText } from "../components/FitText";
 
 import type { Bilingual, Pass, PassLang, SlideItem } from "../api/client";
 import { Markdown } from "../components/Markdown";
@@ -17,7 +20,7 @@ export function Kicker({ pass }: { pass: Pass }) {
 
 export function Title({ pass, size = 72 }: { pass: Pass; size?: number }) {
   return (
-    <div style={{ fontSize: size }} className="max-w-[1400px]">
+    <div style={{ fontSize: useContext(CompactSlide) ? Math.min(size, 52) : size }} className="max-w-[1400px]">
       <Text
         text={pass.content.title}
         lang={pass.lang}
@@ -73,14 +76,23 @@ export function Footer({ pass, stale = false }: { pass: Pass; stale?: boolean })
   );
 }
 
-export function ItemIcon({ name, index, size = 36 }: { name?: string; index: number; size?: number }) {
+const DynamicIcon = lazy(() =>
+  import("lucide-react/dynamic").then(({ DynamicIcon }) => ({ default: DynamicIcon })),
+);
+
+export function ItemIcon({ name, index }: { name?: string; index: number }) {
   return (
     <span
       className="flex w-[48px] shrink-0 justify-center font-mono font-bold leading-none text-brand-500 tabular"
-      style={{ fontSize: size, paddingTop: size * 0.15 }}
+      style={{ fontSize: "0.9em", paddingTop: "0.15em" }}
     >
       {name ? (
-        <DynamicIcon name={name as IconName} size={size} strokeWidth={2.5} aria-hidden fallback={() => <>{index + 1}</>} />
+        <ErrorBoundary key={name} fallback={<>{index + 1}</>}>
+          <Suspense fallback={index + 1}>
+            <DynamicIcon name={name as IconName} size="1em" strokeWidth={2.5}
+              aria-hidden fallback={() => <>{index + 1}</>} />
+          </Suspense>
+        </ErrorBoundary>
       ) : (
         index + 1
       )}
@@ -88,87 +100,47 @@ export function ItemIcon({ name, index, size = 36 }: { name?: string; index: num
   );
 }
 
-/** Pick a font size so the estimated line count fits the available height. Lines are
-    estimated from the text length and the column width at the candidate size; English
-    lines (when stacked) are counted at the secondary scale. */
-const EN_SCALE = 0.72;
-const LINE = 1.3;
-
-function estimateLines(text: string, size: number, columnWidth: number): number {
-  if (!text) return 0;
-  const charsPerLine = Math.max(10, Math.floor(columnWidth / (size * 0.52)));
-  return Math.ceil(text.length / charsPerLine);
-}
-
-export function fitItemSize(
-  items: SlideItem[],
-  lang: PassLang,
-  availableHeight: number,
-  columnWidth: number,
-  max = 40,
-  min = 26,
-): number {
-  for (let size = max; size >= min; size -= 2) {
-    let height = 0;
-    for (const item of items) {
-      if (lang === "both") {
-        height += estimateLines(item.hu, size, columnWidth) * size * LINE;
-        if (item.en && item.en !== item.hu) {
-          height += estimateLines(item.en, size * EN_SCALE, columnWidth) * size * EN_SCALE * LINE;
-        }
-      } else {
-        height += estimateLines(pick(item, lang), size, columnWidth) * size * LINE;
-      }
-    }
-    height += 0.45 * size * Math.max(items.length - 1, 0);
-    if (height <= availableHeight) return size;
-  }
-  return min;
-}
-
 export function Items({
   items,
   lang,
   size = 40,
-  availableHeight = 470,
-  columnWidth = 1000,
   className = "",
 }: {
   items: SlideItem[];
   lang: PassLang;
   size?: number;
-  availableHeight?: number;
-  columnWidth?: number;
   className?: string;
 }) {
   const shown = items.slice(0, 6);
-  const fitted = fitItemSize(shown, lang, availableHeight, columnWidth, size);
+
   return (
-    <ol className={`flex h-full flex-col justify-evenly ${className}`} style={{ gap: fitted * 0.25 }}>
-      {shown.map((item, index) => (
-        <li key={index} className="flex items-start gap-4 leading-[1.3]" style={{ fontSize: fitted }}>
-          <ItemIcon name={item.icon} index={index} size={fitted * 0.9} />
-          <span className="min-w-0 font-medium">
-            {lang === "both" ? (
-              <>
-                <span className="block">
-                  <Markdown text={item.hu} />
-                </span>
-                {item.en && item.en !== item.hu ? (
-                  <span className="block text-[0.72em] text-ink-muted">
-                    <Markdown text={item.en} />
+    <FitText max={size} min={22} watch={JSON.stringify([lang, shown])} className="h-full min-h-0">
+      <ol className={`flex h-full flex-col gap-[0.25em] justify-evenly ${className}`}>
+        {shown.map((item, index) => (
+          <li key={index} className="flex items-start gap-4 leading-[1.3]">
+            <ItemIcon name={item.icon} index={index} />
+            <span className="min-w-0 font-medium">
+              {lang === "both" ? (
+                <>
+                  <span className="block">
+                    <Markdown text={item.hu} />
                   </span>
-                ) : null}
-              </>
-            ) : (
-              <span className="block">
-                <Markdown text={pick(item, lang)} />
-              </span>
-            )}
-          </span>
-        </li>
-      ))}
-    </ol>
+                  {item.en && item.en !== item.hu ? (
+                    <span className="block text-[0.72em] text-ink-muted">
+                      <Markdown text={item.en} />
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <span className="block">
+                  <Markdown text={pick(item, lang)} />
+                </span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </FitText>
   );
 }
 
@@ -202,7 +174,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`surface flex flex-col p-6 ${className}`}
+      className={`surface flex flex-col ${useContext(CompactSlide) ? "px-5 py-2" : "p-6"} ${className}`}
       style={accent ? { borderLeft: `6px solid ${accent}` } : undefined}
     >
       {children}

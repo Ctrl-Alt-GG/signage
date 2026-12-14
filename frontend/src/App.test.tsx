@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Pass } from "./api/client";
 import { SlidePass } from "./components/SlidePass";
 import { Text } from "./lib/i18n";
+import { rotationHeight, DEFAULT_STAGE } from "./lib/stage";
 import { makePass } from "./test-helpers";
 
 const basePass: Pass = {
@@ -69,5 +70,16 @@ describe("SlidePass", () => {
     const pass = { ...basePass, source: "live:weather", layout: "weather", live: { celsius: 21 } };
     render(<SlidePass pass={pass as unknown as Pass} />);
     expect(screen.getByRole("heading", { name: "Házirend" })).toBeInTheDocument();
+  });
+});
+
+describe("rotation geometry", () => {
+  it("uses the available safe height and keeps undersized configurations positive", () => {
+    expect(rotationHeight(DEFAULT_STAGE, true)).toBe(460);
+    for (const height of [80, 104, 200, 768]) {
+      const stage = { ...DEFAULT_STAGE, safe: { ...DEFAULT_STAGE.safe, height } };
+      expect(rotationHeight(stage, false)).toBe(height);
+      expect(rotationHeight(stage, true)).toBeGreaterThan(0);
+    }
   });
 });

@@ -7,10 +7,10 @@ them all. Building the bundle from it only projects."""
 
 from __future__ import annotations
 
-import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -19,10 +19,8 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.urls import reverse
 
-from signage.integrations.base import IntegrationClient, Result, refresh_lock
-from signage.integrations.bracket import BracketClient
-from signage.integrations.projectile import ProjectileClient
-from signage.integrations.streams import StreamsClient
+from signage.integrations.base import Result, refresh_lock
+from signage.integrations.registry import CLIENTS
 from signage.models import (
     LANGS,
     Announcement,
@@ -31,19 +29,13 @@ from signage.models import (
     Integration,
     Phase,
     Screen,
+    ScreenSlide,
     Slide,
 )
 from signage.rendering.phases import resolve_phase
 from signage.rendering.placeholders import UnresolvedPlaceholderError, resolve
 from signage.rendering.schedule import build_schedule_view
 
-log = logging.getLogger(__name__)
-
-CLIENTS: dict[str, type[IntegrationClient]] = {
-    Integration.Kind.PROJECTILE: ProjectileClient,
-    Integration.Kind.BRACKET: BracketClient,
-    Integration.Kind.STREAMS: StreamsClient,
-}
 LIVE_SOURCES = {
     Slide.Source.PROJECTILE: Integration.Kind.PROJECTILE,
     Slide.Source.BRACKET: Integration.Kind.BRACKET,
@@ -87,6 +79,33 @@ class RenderContext:
     _schedule: dict[str, Any] | None = None
     _announcements: list[Announcement] | None = None
     _results: dict[str, Result] = field(default_factory=dict)
+    _assignments: dict[int, list[str]] = field(default_factory=dict)
+    _slides: dict[str, Slide] | None = None
+
+    @cached_property
+    def phase(self) -> Phase | None:
+        return resolve_phase(self.event, self.now)
+
+    def preload_slides(self, screens: list[Screen]) -> None:
+        """For the overview only. An explicit assignment still counts if the slide is off."""
+        assignments = ScreenSlide.objects.filter(screen__in=screens).values_list(
+            "screen_id", "slide_id"
+        )
+        for screen_id, slide_id in assignments:
+            self._assignments.setdefault(screen_id, []).append(slide_id)
+        self._slides = _slides_by_key()
+
+    def slides(self, screen: Screen, phase: Phase | None) -> list[Slide]:
+        if self._slides is None:
+            keys = list(
+                ScreenSlide.objects.filter(screen=screen).values_list("slide_id", flat=True)
+            )
+            slides = _slides_by_key(keys)
+        else:
+            keys = self._assignments.get(screen.pk, [])
+            slides = self._slides
+        candidates = [slides[key] for key in keys if key in slides] if keys else slides.values()
+        return [s for s in candidates if s.in_phase(phase) and s.is_valid_at(self.now)]
 
     @classmethod
     def load(cls, now: datetime) -> RenderContext:
@@ -110,12 +129,9 @@ class RenderContext:
             self._announcements = active_announcements(self.now)
         return self._announcements
 
-    def client(self, kind: str) -> IntegrationClient:
-        return CLIENTS[kind](self.integrations.get(kind))
-
     def result(self, kind: str) -> Result:
         if kind not in self._results:
-            self._results[kind] = self.client(kind).fetch(self.deadline)
+            self._results[kind] = CLIENTS[kind](self.integrations[kind]).fetch(self.deadline)
         return self._results[kind]
 
 
@@ -147,7 +163,7 @@ def slide_content(slide: Slide, event: Event, values: Values | None = None) -> d
             else _resolved_pair(slide, "footer", values)
         ),
         "empty": _resolved_pair(slide, "empty", values),
-        "items": _resolved_items([i for i in items if i.column == 1], values),
+        "items": [],
         "columns": [],
         "labels": slide.labels or {},
         "link": None,
@@ -170,7 +186,8 @@ def slide_content(slide: Slide, event: Event, values: Values | None = None) -> d
             }
             for column in (1, 2)
         ]
-        content["items"] = []
+    else:
+        content["items"] = _resolved_items((i for i in items if i.column == 1), values)
     if slide.link_url or slide.link_qr:
         url = slide.link_url
         qr_payload = _wifi_payload(event) if url == "wifi" else url
@@ -195,7 +212,7 @@ def live_data(slide: Slide, context: RenderContext, warnings: list[str]) -> dict
             return None
         return {"target": event.starts_at.isoformat(), "passed": False}
     kind = LIVE_SOURCES[slide.source]
-    if not context.client(kind).enabled:
+    if kind not in context.integrations or not context.integrations[kind].is_configured:
         warnings.append(f"{slide.key}: disabled, the {kind} integration is not configured")
         return None
     result = context.result(kind)
@@ -224,16 +241,13 @@ def live_data(slide: Slide, context: RenderContext, warnings: list[str]) -> dict
     return data
 
 
-def select_slides(screen: Screen, phase: Phase | None, now: datetime) -> list[Slide]:
+def _slides_by_key(keys: list[str] | None = None) -> dict[str, Slide]:
     queryset = Slide.objects.filter(enabled=True).prefetch_related("items", "phases")
-    ordered = list(screen.slides.through.objects.filter(screen=screen).order_by("order"))
-    if ordered:
-        allowed = [row.slide_id for row in ordered]
-        by_key = {slide.key: slide for slide in queryset.filter(pk__in=allowed)}
-        candidates = [by_key[key] for key in allowed if key in by_key]
+    if keys:
+        queryset = queryset.filter(pk__in=keys)
     else:
-        candidates = list(queryset.order_by("-priority", "order", "key"))
-    return [s for s in candidates if s.in_phase(phase) and s.is_valid_at(now)]
+        queryset = queryset.order_by("-priority", "order", "key")
+    return {slide.key: slide for slide in queryset}
 
 
 LEVEL_RANK = {"urgent": 0, "warning": 1, "info": 2}
@@ -360,14 +374,14 @@ def build_bundle(
     context = context or RenderContext.load(now)
     event = context.event
     warnings: list[str] = []
-    phase = resolve_phase(event, now)
+    phase = context.phase
     if phase_override:
         phase = Phase.objects.filter(key=phase_override).first() or phase
 
     if preview_slide:
         slides = list(Slide.objects.filter(pk=preview_slide).prefetch_related("items"))
     else:
-        slides = select_slides(screen, phase, now)
+        slides = context.slides(screen, phase)
 
     values = context.values
     passes: list[dict] = []

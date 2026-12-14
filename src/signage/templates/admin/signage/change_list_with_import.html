@@ -6,3 +6,12 @@
   {% endif %}
   {{ block.super }}
 {% endblock %}
+{% block result_list %}
+  {% if not cl.formset.conflict %}
+    {% for form in cl.formset %}{{ form.row_version }}{% endfor %}
+    {{ block.super }}
+  {% endif %}
+{% endblock %}
+{% block pagination %}
+  {% if not cl.formset.conflict %}{{ block.super }}{% endif %}
+{% endblock %}

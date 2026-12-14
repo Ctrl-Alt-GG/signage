@@ -1,3 +1,4 @@
+import { createContext } from "react";
 import { useWindowSize } from "usehooks-ts";
 
 export interface StageGeometry {
@@ -18,4 +19,11 @@ export function useStageScale(stage: StageGeometry = DEFAULT_STAGE): number {
   const { width, height } = useWindowSize({ initializeWithValue: true });
   if (!width || !height) return 1;
   return Math.min(width / stage.width, height / stage.height);
+}
+
+export const CompactSlide = createContext(false);
+
+export function rotationHeight(stage: StageGeometry = DEFAULT_STAGE, bar: boolean): number {
+  // 80 px of text and 12 px of breathing room above and below the bar.
+  return Math.max(1, stage.safe.height - (bar ? 104 : 0));
 }

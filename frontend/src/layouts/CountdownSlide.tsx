@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { CompactSlide } from "../lib/stage";
 import Countdown, { type CountdownRenderProps } from "react-countdown";
 
 import type { LiveClockPass } from "../api/client";
@@ -6,6 +8,7 @@ import { UI, ui } from "../lib/i18n";
 import { Body, Kicker, Title } from "./common";
 
 export function CountdownSlide({ pass }: { pass: LiveClockPass }) {
+  const compact = useContext(CompactSlide);
   const live = pass.live;
   const renderer = ({ days, hours, minutes, seconds, completed }: CountdownRenderProps) => {
     if (completed) {
@@ -40,7 +43,7 @@ export function CountdownSlide({ pass }: { pass: LiveClockPass }) {
     );
   };
   return (
-    <div className="flex h-full flex-col justify-center gap-5 pr-[280px]">
+    <div className={`flex h-full flex-col justify-center ${compact ? "gap-[6px]" : "gap-5"} pr-[280px]`}>
       <Kicker pass={pass} />
       <Title pass={pass} size={80} />
       {/* Counted against the server's clock: the kiosk's own may be minutes off. */}

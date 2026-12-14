@@ -121,3 +121,68 @@ def test_the_overview_asks_each_upstream_once_for_all_screens(admin_client, cont
     )
     assert admin_client.get(reverse("admin:signage_overview")).status_code == 200
     assert asked.count("projectile") == 1
+
+
+def test_overview_reads_are_bounded_and_match_individual_screens(
+    admin_client, event, screen, at, monkeypatch
+):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from signage import admin
+    from signage.models import Announcement, ScreenSlide, Slide
+
+    now = at(1)
+    event.phase_mode = Event.PhaseMode.MANUAL
+    event.current_phase = Phase.objects.get(key="play")
+    event.save()
+    monkeypatch.setattr(admin, "timezone", SimpleNamespace(now=lambda: now))
+    notice = Announcement.objects.create(text_hu="Most", starts_at=now)
+    notice.screens.add(screen)
+    counts = []
+    for total in (1, 3, 10, 25):
+        for index in range(Screen.objects.count(), total):
+            target = Screen.objects.create(slug=f"hall-{index}", name=f"Hall {index}")
+            if index == 1:
+                ScreenSlide.objects.create(screen=target, slide_id="start_here", order=4)
+                ScreenSlide.objects.create(screen=target, slide_id="house_rules", order=2)
+            if index == 2:
+                Slide.objects.filter(pk="help").update(enabled=False)
+                ScreenSlide.objects.create(screen=target, slide_id="help", order=0)
+        with CaptureQueriesContext(connection) as queries:
+            answer = admin_client.get(reverse("admin:signage_overview"))
+        assert answer.status_code == 200
+        counts.append(len(queries))
+        for row in answer.context["screens"]:
+            if row["screen"].slug in ("main", "hall-1", "hall-2"):
+                single = build_bundle(row["screen"], now)
+                assert row["passes"] == len(single["passes"])
+                assert row["announcements"] == single["announcements"]
+                assert row["warnings"] == single["warnings"]
+                if row["screen"].slug == "hall-2":
+                    assert row["passes"] == 0
+    assert max(counts) <= counts[0] + 3, counts
+    context = rendering.RenderContext.load(now)
+    screens = list(Screen.objects.filter(enabled=True))
+    context.preload_slides(screens)
+    for target in screens[:3]:
+        assert build_bundle(target, now, context=context) == build_bundle(target, now)
+    custom = Screen.objects.get(slug="hall-1")
+    assert [s.key for s in context.slides(custom, context.phase)] == ["house_rules", "start_here"]
+
+
+def test_split_resolves_each_item_exactly_once(content, event, monkeypatch):
+    from signage.models import Slide
+
+    slide = Slide.objects.get(pk="power_network")
+    calls = []
+    real = rendering.resolve
+    monkeypatch.setattr(
+        rendering, "resolve", lambda text, values: calls.append(text) or real(text, values)
+    )
+    data = rendering.slide_content(slide, event)
+    assert data["items"] == []
+    assert [len(column["items"]) for column in data["columns"]] == [3, 3]
+    for item in slide.items.all():
+        assert calls.count(item.text_hu) == 1
+        assert calls.count(item.text_en) == 1

@@ -62,16 +62,16 @@ def test_an_organizer_saving_while_the_import_decides_keeps_the_organizers_chang
     content, monkeypatch
 ):
     decided, resume = threading.Event(), threading.Event()
-    real = loader.locked
+    real = loader._locked_rows
 
-    def pausing(queryset):
-        row = real(queryset)
-        if queryset.model is Slide:
+    def pausing(model, keys, **kwargs):
+        row = real(model, keys, **kwargs)
+        if model is Slide:
             decided.set()
             assert resume.wait(WAIT)
         return row
 
-    monkeypatch.setattr(loader, "locked", pausing)
+    monkeypatch.setattr(loader, "_locked_rows", pausing)
     importing, import_errors = in_thread(lambda: loader.load_slides(house_rules_yaml()))
     assert decided.wait(WAIT)
 
@@ -133,3 +133,36 @@ def test_of_two_organizers_saving_pages_opened_together_one_is_asked_to_look_aga
         assert not errors
     assert sorted(answers) == [200, 302]
     assert Slide.objects.get(pk="house_rules").title_hu in ("Első szervező", "Második szervező")
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_two_lists_lock_only_edited_rows_in_key_order(admin_user, content, overlap):
+    from signage.tests.test_concurrent_edits import open_list
+
+    clients = [Client(), Client()]
+    for client in clients:
+        client.force_login(admin_user)
+    barrier = threading.Barrier(2)
+    answers = []
+
+    def edit(client, value, keys):
+        url, data, prefixes = open_list(client)
+        for key in keys:
+            data[prefixes[key] + "priority"] = str(value)
+        barrier.wait(WAIT)
+        answers.append(client.post(url, data).status_code)
+
+    keys = (
+        [["welcome", "house_rules"], ["house_rules", "welcome"]]
+        if overlap
+        else [["welcome"], ["house_rules"]]
+    )
+    threads = [in_thread(lambda i=i: edit(clients[i], 31 + i, keys[i])) for i in range(2)]
+    for thread, errors in threads:
+        thread.join(WAIT)
+        assert not errors and not thread.is_alive()
+    assert sorted(answers) == ([200, 302] if overlap else [302, 302])
+    priorities = set(
+        Slide.objects.filter(pk__in=["welcome", "house_rules"]).values_list("priority", flat=True)
+    )
+    assert priorities <= {31, 32} and len(priorities) == (1 if overlap else 2)

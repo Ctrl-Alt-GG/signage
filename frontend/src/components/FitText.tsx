@@ -39,17 +39,28 @@ export function FitText({
   useLayoutEffect(() => {
     const element = box.current;
     if (!element) return;
-    let size = max;
-    element.style.fontSize = `${size}px`;
-    // A pixel of slack: fractional line heights round up in scrollHeight.
-    while (
-      size > min &&
-      (element.scrollHeight > element.clientHeight + 1 ||
-        element.scrollWidth > element.clientWidth + 1)
-    ) {
-      size -= 2;
+    let width = 0;
+    let height = 0;
+    const fit = () => {
+      // Ignore resize notifications caused by our own font-size changes.
+      if (width === element.clientWidth && height === element.clientHeight && width > 0) return;
+      let size = max;
       element.style.fontSize = `${size}px`;
-    }
+      while (
+        size > min &&
+        (element.scrollHeight > element.clientHeight + 1 ||
+          element.scrollWidth > element.clientWidth + 1)
+      ) {
+        size = Math.max(min, size - 2);
+        element.style.fontSize = `${size}px`;
+      }
+      width = element.clientWidth;
+      height = element.clientHeight;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [max, min, watch, fontsReady]);
 
   return (

@@ -1,3 +1,5 @@
+import { memo, useContext } from "react";
+import { CompactSlide } from "../lib/stage";
 import type { Pass } from "../api/client";
 import { CountdownSlide } from "../layouts/CountdownSlide";
 import { CredentialsSlide } from "../layouts/CredentialsSlide";
@@ -43,10 +45,10 @@ function Layout({ pass }: { pass: Pass }) {
   }
 }
 
-export function SlidePass({ pass }: { pass: Pass }) {
+export const SlidePass = memo(function SlidePass({ pass }: { pass: Pass }) {
   return (
     <section
-      className="relative h-full w-full px-12 py-10"
+      className={`relative h-full w-full px-12 ${useContext(CompactSlide) ? "py-2" : "py-10"}`}
       data-slide={pass.slide}
       data-layout={pass.layout}
       data-lang={pass.lang}
@@ -54,4 +56,4 @@ export function SlidePass({ pass }: { pass: Pass }) {
       <Layout pass={pass} />
     </section>
   );
-}
+});

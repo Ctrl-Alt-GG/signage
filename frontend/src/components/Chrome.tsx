@@ -16,16 +16,21 @@ export function LangPill({ lang }: { lang: PassLang }) {
 }
 
 export function TopRight({
+  offline,
   showClock,
   timeZone,
   lang,
 }: {
+  offline: boolean;
   showClock: boolean;
   timeZone: string;
   lang: PassLang;
 }) {
   return (
-    <div className="absolute right-0 top-[10px] flex items-center gap-4" data-chrome="top-right">
+    <div
+      className={`absolute right-0 flex items-center gap-4 ${offline ? "top-1 origin-top-right scale-50" : "top-[10px]"}`}
+      data-chrome="top-right"
+    >
       <LangPill lang={lang} />
       {showClock ? <Clock timeZone={timeZone} lang={lang === "en" ? "en" : "hu"} /> : null}
     </div>
@@ -39,11 +44,10 @@ export function Progress({ durationMs, passKey }: { durationMs: number; passKey:
       data-chrome="progress"
     >
       <div
-        key={passKey}
-        className="h-full bg-brand-600/60"
-        style={{ animation: `progress ${durationMs}ms linear forwards` }}
+        key={`${passKey}:${durationMs}`}
+        className="h-full w-full origin-left bg-brand-600/60"
+        style={{ animation: `signage-progress ${durationMs}ms linear forwards` }}
       />
-      <style>{`@keyframes progress { from { width: 0% } to { width: 100% } }`}</style>
     </div>
   );
 }
@@ -53,7 +57,7 @@ export function OfflineNote({ visible }: { visible: boolean }) {
   if (!visible) return null;
   return (
     <span
-      className="absolute left-0 top-[10px] flex h-[44px] items-center gap-3 rounded-full border border-ink-dim px-4 text-[24px] font-medium text-ink-muted"
+      className="absolute right-0 top-[30px] flex h-[26px] items-center gap-2 rounded-full border border-ink-dim px-2 text-[18px] font-medium text-ink-muted"
       data-chrome="offline"
       role="status"
     >
@@ -101,9 +105,11 @@ export function AnnouncementBar({ announcements }: { announcements: Announcement
 
   const { announcement, langs } = page;
   const both = langs.length > 1;
+  const hu = pick(announcement.text, "hu");
+  const en = pick(announcement.text, "en");
   return (
     <div
-      className={`absolute bottom-[12px] left-0 flex h-[80px] w-full items-center rounded-[16px] px-8 ${levelClass[announcement.level]}`}
+      className={`absolute bottom-[min(12px,calc(100%-80px))] left-0 flex h-[80px] w-full items-center rounded-[16px] px-8 ${levelClass[announcement.level]}`}
       data-chrome="announcement"
       role="status"
     >
@@ -111,14 +117,14 @@ export function AnnouncementBar({ announcements }: { announcements: Announcement
       <FitText
         max={34}
         min={16}
-        watch={`${announcement.id}:${langs.join("+")}:${pick(announcement.text, "hu")}`}
+        watch={JSON.stringify([announcement.id, langs, hu, en])}
         className="max-h-[76px] w-full py-[0.06em] font-semibold leading-[1.15]"
       >
         {both ? (
           <>
-            <span className="block whitespace-nowrap">{pick(announcement.text, "hu")}</span>
+            <span className="block whitespace-nowrap">{hu}</span>
             <span className="block whitespace-nowrap text-[0.76em] font-normal opacity-80">
-              {pick(announcement.text, "en")}
+              {en}
             </span>
           </>
         ) : (
@@ -153,7 +159,7 @@ export function Takeover({ announcement }: { announcement: Announcement }) {
       <FitText
         max={72}
         min={30}
-        watch={`${announcement.id}:${hu}:${en}`}
+        watch={JSON.stringify([announcement.id, hu, en])}
         className="max-h-full py-[0.1em]"
       >
         <p className="font-extrabold leading-[1.1]">{hu}</p>

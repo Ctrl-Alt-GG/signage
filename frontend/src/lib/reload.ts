@@ -12,10 +12,16 @@ const RELOAD_AFTER_MS = 6 * 60 * 60 * 1000;
 // this cannot be relied on to serve the page after a reload either.
 export const PAGE_TIMEOUT_MS = 10_000;
 
-/** The scripts a page loads, which Vite names after their content: a new build has others. */
+function entryScripts(page: Document): string {
+  const sources = [...page.querySelectorAll("script[src]")].map((script) => script.getAttribute("src")!);
+  return [...new Set(sources.filter((src) => /^\/assets\/[\w.-]+\.js$/.test(src)))].sort().join(",");
+}
+
+// Vite loads the module after parsing the shell. Later icon downloads are not entries.
+const loadedBuild = entryScripts(document);
+
 export function buildOf(html: string): string {
-  const scripts = html.match(/\/assets\/[\w.-]+\.js/g) ?? [];
-  return [...new Set(scripts)].sort().join(",");
+  return entryScripts(new DOMParser().parseFromString(html, "text/html"));
 }
 
 /** The page as the server has it now, or null when it cannot be had. */
@@ -42,12 +48,11 @@ export async function reloadWhenServed(reload: () => void = reloadPage): Promise
     is long enough. Does nothing while the server does not answer. */
 export async function reloadWhenDue(
   ageMs: number,
-  loadedHtml: string,
+  loaded: string,
   reload: () => void = reloadPage,
 ): Promise<boolean> {
   const html = await servedPage();
   if (html === null) return false;
-  const loaded = buildOf(loadedHtml);
   const served = buildOf(html);
   const isNewBuild = loaded !== "" && served !== "" && served !== loaded;
   if (!isNewBuild && ageMs <= RELOAD_AFTER_MS) return false;
@@ -59,7 +64,7 @@ export async function reloadWhenDue(
     hours regardless. */
 export function useFreshPage(enabled: boolean): void {
   useInterval(
-    () => void reloadWhenDue(performance.now(), document.documentElement.outerHTML),
+    () => void reloadWhenDue(performance.now(), loadedBuild),
     enabled ? CHECK_EVERY_MS : null,
   );
 }
