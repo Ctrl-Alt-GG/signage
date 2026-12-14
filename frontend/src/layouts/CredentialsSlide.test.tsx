@@ -16,17 +16,20 @@ describe("CredentialsSlide", () => {
       const value = document.querySelector('[data-credential-value="password"]');
       expect(value?.textContent).toBe(password);
       expect(document.querySelector('[data-credential-value="ssid"]')?.textContent).toBe(" LAN  {main}:1 ");
-      expect(value?.parentElement?.textContent).toBe(`"${password}"`);
+      // No literal surrounding quotation marks around credentials; inset keycap box bounds them.
+      expect(value?.parentElement?.textContent).toBe(password);
       expect(value?.parentElement).toHaveClass("whitespace-pre-wrap");
       expect(document.querySelectorAll("[data-credential-value]")).toHaveLength(2);
+      expect(document.body.textContent).toContain("WPA2/WPA3");
     },
   );
 
-  it("shows only the network for open Wi-Fi", () => {
+  it("shows only the network and open badge for open Wi-Fi", () => {
     const pass = makePass("wifi", { layout: "credentials" });
     pass.content.wifi_credentials = { ssid: "Open LAN", password: null };
     render(<CredentialsSlide pass={pass} />);
     expect(document.querySelector('[data-credential-value="ssid"]')?.textContent).toBe("Open LAN");
     expect(document.querySelector('[data-credential-value="password"]')).toBeNull();
+    expect(document.body.textContent).toContain("Nyílt hálózat");
   });
 });

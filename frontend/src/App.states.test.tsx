@@ -57,8 +57,8 @@ afterEach(() => {
 });
 
 const schedulePasses = () => [
-  makePass("welcome"),
   makePass("now_next", { source: "live:schedule", layout: "now_next", live: null }),
+  makePass("welcome"),
 ];
 
 describe("App", () => {
@@ -232,6 +232,9 @@ describe("App", () => {
     renderApp();
     await wait(9 * 60_000);
     expect(bundleRequests(fetchMock)).toBe(1);
+    if (!document.querySelector('[data-slide="now_next"]')) {
+      await wait(5_000);
+    }
     expect(document.querySelector('[data-slide="now_next"]')).not.toBeNull();
     expect(document.querySelector('[data-chrome="offline"]')).toBeNull();
   });

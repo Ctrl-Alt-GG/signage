@@ -59,11 +59,13 @@ def test_unknown_screen_is_404(client, content):
 
 
 def test_preview_is_for_staff(client, admin_client, content, settings):
-    """A preview shows a slide whether or not it is enabled or in the current phase."""
-    settings.DEBUG = False
+    """A preview shows a slide whether or not it is enabled or in the current phase, and
+    never opens to anonymous visitors even when DEBUG is True."""
     Slide.objects.filter(pk="food").update(enabled=False)
-    anonymous = client.get("/api/v1/screens/main/bundle/?preview=food&lang=en")
-    assert anonymous.status_code == 403
+    for debug in (False, True):
+        settings.DEBUG = debug
+        anonymous = client.get("/api/v1/screens/main/bundle/?preview=food&lang=en")
+        assert anonymous.status_code == 403
     passes = admin_client.get("/api/v1/screens/main/bundle/?preview=food&lang=en").json()["passes"]
     assert [(p["slide"], p["lang"]) for p in passes] == [("food", "en")]
 
@@ -149,10 +151,7 @@ def test_thumbnail_is_passed_on_from_streams(client, content, fixture_json):
 
 
 @respx.mock
-def test_screens_asking_for_a_new_frame_at_once_cost_one_fetch(
-    client, content, fixture_json, settings, tmp_path
-):
-    settings.SIGNAGE_LOCK_DIR = str(tmp_path / "locks")
+def test_screens_asking_for_a_new_frame_at_once_cost_one_fetch(client, content, fixture_json):
     row = Integration.objects.get(kind="streams")
     row.enabled = True
     row.base_url = "http://streams-web:8000/api/v1"
@@ -227,3 +226,50 @@ def test_immediate_hit_only_checks_screen_and_never_ignores_disable(
     screen.enabled = True
     screen.save()
     assert client.get(url).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg>&xxe;</svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><body/></foreignObject></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/x.png"/></svg>',
+        b"<html>not svg</html>",
+    ],
+)
+def test_svg_validator_rejects_unsafe_documents(payload):
+    from django.core.exceptions import ValidationError
+
+    from signage.models import _validate_svg
+
+    with pytest.raises(ValidationError):
+        _validate_svg(ContentFile(payload, name="bad.svg"))
+
+
+def test_svg_validator_enforces_size_limit(settings):
+    from django.core.exceptions import ValidationError
+
+    from signage.models import _validate_svg
+
+    settings.SIGNAGE_BACKGROUND_MAX_BYTES = 64
+    with pytest.raises(ValidationError, match="at most"):
+        _validate_svg(ContentFile(b"<svg>" + b" " * 100 + b"</svg>", name="big.svg"))
+
+
+def test_admin_login_locks_out_after_repeated_failures(client, db):
+    from django.contrib.auth.models import User
+
+    User.objects.create_superuser("organizer", "org@example.invalid", "correct-password-123")
+    for _ in range(5):
+        response = client.post(
+            "/admin/login/",
+            {"username": "organizer", "password": "wrong-password", "next": "/admin/"},
+        )
+        assert response.status_code in (200, 429)
+    locked_response = client.post(
+        "/admin/login/",
+        {"username": "organizer", "password": "correct-password-123", "next": "/admin/"},
+    )
+    assert locked_response.status_code == 429

@@ -256,3 +256,27 @@ def test_bulk_actions_make_a_slide_the_organizers_like_the_checkbox_does(admin_c
     )
     slide = Slide.objects.get(pk="food")
     assert slide.enabled is False and slide.origin == Origin.ADMIN
+
+
+def test_yaml_import_dry_run_previews_without_saving(admin_client, content):
+    document = {
+        "entries": [
+            {
+                "key": "tf2",
+                "time": "17:00",
+                "type": "play",
+                "game": "tf2",
+                "label": "TF2",
+                "title": {"hu": "Más cím", "en": "Different title"},
+            }
+        ]
+    }
+    response = admin_client.post(
+        "/admin/signage/scheduleentry/import-yaml/",
+        {"file": _upload("schedule.yaml", document), "preview": "1"},
+    )
+    assert response.status_code == 200
+    body = response.content.decode()
+    assert "Dry-run preview" in body
+    assert "1 updated" in body
+    assert ScheduleEntry.objects.get(key="tf2").title_en == "Round up your team"

@@ -8,7 +8,8 @@ ENV DJANGO_SETTINGS_MODULE=config.settings.production \
     PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    MEDIA_ROOT=/app/data/media
+    MEDIA_ROOT=/app/data/media \
+    CACHE_DIR=/app/data/cache
 
 WORKDIR /app
 
@@ -31,8 +32,8 @@ COPY manage.py ./
 COPY src ./src
 COPY assets ./assets
 COPY content ./content
-RUN mkdir -p /app/data/media /app/data/db && chown -R 10001:10001 /app/data
-VOLUME ["/app/data/media"]
+RUN mkdir -p /app/data/media /app/data/cache /app/data/db && chown -R 10001:10001 /app/data
+VOLUME ["/app/data/media", "/app/data/cache"]
 
 USER 10001:10001
 EXPOSE 8000

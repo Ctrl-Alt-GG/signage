@@ -31,11 +31,13 @@ from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from pathlib import Path
 
-import yaml
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from signage.content.safe_yaml import load_yaml  # noqa: E402
+
 SAFE = {"left": 96, "top": 204, "right": 1824, "bottom": 768}
 TOLERANCE = 2
 
@@ -196,8 +198,7 @@ def chromium_path() -> str | None:
 def announcement_cases() -> list[dict]:
     """One announcement per template, filled in, and the longest a bar and a takeover can
     be asked to show."""
-    with (ROOT / "content" / "announcements.yaml").open(encoding="utf-8") as handle:
-        templates = yaml.safe_load(handle)["templates"]
+    templates = _load("announcements.yaml")["templates"]
 
     def fill(text: str) -> str:
         return re.sub(r"\{([a-z][a-z0-9_]*)\}", lambda m: SAMPLE_VALUES.get(m[1], m[1]), text)
@@ -224,8 +225,7 @@ def announcement_cases() -> list[dict]:
 
 
 def _load(name: str) -> dict:
-    with (ROOT / "content" / name).open(encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+    return load_yaml((ROOT / "content" / name).read_text(encoding="utf-8"))
 
 
 def _schedule_sample() -> dict:
@@ -458,11 +458,14 @@ def main() -> int:
         help="The slide shown behind the announcements.",
     )
     parser.add_argument("--skip-announcements", action="store_true", help="Only check the slides.")
+    parser.add_argument(
+        "--username", help="Staff username for /admin/login/ (needed for previews)."
+    )
+    parser.add_argument("--password", help="Staff password for /admin/login/.")
     args = parser.parse_args()
 
-    with (ROOT / "content" / "slides.yaml").open(encoding="utf-8") as handle:
-        document = yaml.safe_load(handle)
-    default_mode = document.get("defaults", {}).get("bilingual_mode", "alternate")
+    document = _load("slides.yaml")
+    default_mode = document.get("defaults", {}).get("bilingual_mode", "stacked")
     modes = {s["id"]: s.get("bilingual_mode", default_mode) for s in document["slides"]}
     sources = {s["id"]: s.get("source", "static") for s in document["slides"]}
     slides = args.slides or list(modes)
@@ -482,6 +485,12 @@ def main() -> int:
                 raise
             browser = playwright.chromium.launch(executable_path=path)
         page = browser.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
+        if args.username and args.password:
+            page.goto(f"{args.base_url}/admin/login/", wait_until="domcontentloaded")
+            page.fill('input[name="username"]', args.username)
+            page.fill('input[name="password"]', args.password)
+            page.click('input[type="submit"]')
+            page.wait_for_url(re.compile(r"/admin/($|\?)"), timeout=10_000)
         live: dict = {}
         expected: dict = {}
         bar = {

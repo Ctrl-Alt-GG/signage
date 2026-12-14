@@ -3,7 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
 import { useInterval } from "usehooks-ts";
 
-import { ApiError, fetchBundle, isSettled, makeClient, type Bundle, type Pass, type PassLang } from "./api/client";
+import {
+  ApiError,
+  fetchBundle,
+  isSettled,
+  makeClient,
+  type Announcement,
+  type Bundle,
+  type Pass,
+  type PassLang,
+} from "./api/client";
 import { AnnouncementBar, OfflineNote, Takeover, TopRight } from "./components/Chrome";
 import { Rotation } from "./components/Rotation";
 import { Stage } from "./components/Stage";
@@ -18,6 +27,20 @@ const OFFLINE_AFTER_MS = 60_000;
 // no longer be true: the schedule's "now", the match being played. They leave the rotation
 // until an answer comes, whether the requests since have failed or are still waiting.
 const LIVE_DATA_EXPIRES_AFTER_MS = 5 * 60_000;
+// Matches COUNTDOWN_LIVE_GRACE in src/signage/rendering/bundle.py so offline kiosks also
+// retire the countdown slide cleanly 15 minutes after doors open.
+const COUNTDOWN_LIVE_GRACE_MS = 15 * 60_000;
+
+const PREVIEW_BAR: Announcement = {
+  id: "preview-bar",
+  level: "info",
+  takeover: false,
+  text: {
+    hu: "Példa értesítési sáv az előnézethez",
+    en: "Sample notice bar for slide preview",
+  },
+  ends_at: null,
+};
 
 /** How often the screen asks for its bundle, as the admin sets it for the screen. */
 function refreshMs(bundle: Bundle | undefined): number {
@@ -28,7 +51,7 @@ function refreshMs(bundle: Bundle | undefined): number {
 function Notice({ hu, en, detail }: { hu: string; en: string; detail?: string }) {
   return (
     <div
-      className="flex h-full w-full flex-col justify-end gap-1 pb-6 text-[30px] text-ink-dim"
+      className="flex h-full w-full flex-col justify-end gap-1 pb-6 text-[30px] text-ink-muted"
       data-testid="empty"
     >
       <span>
@@ -47,6 +70,7 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
   const preview = search.get("preview") ?? undefined;
   const previewLang = search.get("lang") ?? undefined;
   const phase = search.get("phase") ?? undefined;
+  const previewWithBar = Boolean(preview) && search.get("bar") === "1";
   const client = useMemo(() => makeClient(window.location.origin), []);
   const [currentLang, setCurrentLang] = useState<PassLang>("hu");
   const [, setTick] = useState(0);
@@ -63,7 +87,7 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
   });
 
   // Re-render now and then for what depends on the time alone: going offline, an
-  // announcement reaching its end.
+  // announcement reaching its end, or a countdown finishing while offline.
   useInterval(() => setTick((n) => n + 1), 5_000);
   useFreshPage(!preview);
 
@@ -81,20 +105,30 @@ export function App({ apiBase, fallbackScreen = "main" }: { apiBase: string; fal
   const showOffline = offline && refused === null;
   const liveDataExpired = sinceAnswer > refreshMs(query.data) + LIVE_DATA_EXPIRES_AFTER_MS;
 
+  const nowMs = serverNow();
   // An announcement leaves the screen when it ends, not when the next answer says so.
-  const announcements = (bundle?.announcements ?? []).filter(
-    (announcement) => !announcement.ends_at || Date.parse(announcement.ends_at) > serverNow(),
+  const activeAnnouncements = (bundle?.announcements ?? []).filter(
+    (announcement) => !announcement.ends_at || Date.parse(announcement.ends_at) > nowMs,
   );
+  const announcements =
+    previewWithBar && bundle?.preview && activeAnnouncements.length === 0
+      ? [PREVIEW_BAR]
+      : activeAnnouncements;
   const { takeover, bars } = announcementDisplay(announcements);
   const allPasses = bundle?.passes;
   const passes = useMemo(
     () =>
-      // The countdown runs on the clock, which the screen keeps by itself.
-      (allPasses ?? []).filter(
-        (pass) =>
-          !liveDataExpired || !pass.source.startsWith("live:") || pass.source === "live:clock",
-      ),
-    [allPasses, liveDataExpired],
+      (allPasses ?? []).filter((pass) => {
+        if (pass.source === "live:clock") {
+          const target = pass.live?.target ? Date.parse(pass.live.target) : Number.NaN;
+          if (!preview && Number.isFinite(target) && nowMs >= target + COUNTDOWN_LIVE_GRACE_MS) {
+            return false;
+          }
+          return true;
+        }
+        return !liveDataExpired || !pass.source.startsWith("live:");
+      }),
+    [allPasses, liveDataExpired, nowMs, preview],
   );
   const backgroundUrl = query.data?.stage.background_url ?? `${apiBase}display/background.svg`;
   const nothing = bundle ? <Notice hu={UI.hu.nothing} en={UI.en.nothing} /> : null;

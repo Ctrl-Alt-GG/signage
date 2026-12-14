@@ -73,7 +73,7 @@ describe("Takeover", () => {
     expect(screen.getByText(text.en.trim())).toBeInTheDocument();
     // The text is fitted to the box by its size, never clamped to a number of lines.
     expect(hungarian.closest("[data-fit-text]")).not.toBeNull();
-    expect(document.querySelector(".clamp-2")).toBeNull();
+    expect(document.querySelector(".line-clamp-2")).toBeNull();
   });
 });
 

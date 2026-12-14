@@ -10,7 +10,7 @@ from signage.models import Event, Origin, Slide
 
 
 def opened_version(page) -> str:
-    return re.search(r'name="row_version" value="([0-9a-f]+)"', page.content.decode())[1]
+    return re.search(r'name="row_version" value="([^"]+)"', page.content.decode())[1]
 
 
 def slide_form(slide: Slide, version: str, **changes) -> dict:
@@ -39,7 +39,9 @@ def test_a_change_made_since_the_page_was_opened_is_not_saved_over(admin_client,
     url = reverse("admin:signage_slide_change", args=["house_rules"])
     version = opened_version(admin_client.get(url))
     # Another organizer saves the same slide meanwhile.
-    Slide.objects.filter(pk="house_rules").update(title_hu="A másik szervező címe")
+    other = Slide.objects.get(pk="house_rules")
+    other.title_hu = "A másik szervező címe"
+    other.save()
 
     slide = Slide.objects.get(pk="house_rules")
     response = admin_client.post(url, slide_form(slide, version, title_hu="Az én címem"))
@@ -62,7 +64,8 @@ def test_the_event_page_also_refuses_to_undo_a_change_made_meanwhile(admin_clien
     url = reverse("admin:signage_event_change")
     page = admin_client.get(url)
     version = opened_version(page)
-    Event.objects.filter(pk=event.pk).update(tagline="Changed meanwhile")
+    event.tagline = "Changed meanwhile"
+    event.save()
     form = {name: value for name, value in page.context["adminform"].form.initial.items()}
     form = {key: "" if value is None else value for key, value in form.items()}
     form.update(row_version=version, name="Ctrl-Alt-GG", tagline="Mine")
@@ -96,19 +99,26 @@ def open_list(client, model="slide"):
 def test_stale_list_rejects_the_entire_edit_without_rebasing_on_retry(admin_client, content):
     url, data, prefixes = open_list(admin_client)
     assert data[prefixes["house_rules"] + "duration_seconds"] == "18"
-    Slide.objects.filter(pk="house_rules").update(duration_seconds=29)
+    other = Slide.objects.get(pk="house_rules")
+    other.duration_seconds = 29
+    other.save()
     data[prefixes["house_rules"] + "priority"] = "33"
     data[prefixes["welcome"] + "priority"] = "34"
     for _ in range(2):
         response = admin_client.post(url, data)
-        assert response.status_code == 200 and str(CHANGED_MEANWHILE) in response.content.decode()
+        body = response.content.decode()
+        assert response.status_code == 200 and str(CHANGED_MEANWHILE) in body
+        # Submitted edits remain visible in the table so the organizer can copy them.
+        assert 'value="34"' in body
         assert Slide.objects.get(pk="house_rules").duration_seconds == 29
         assert Slide.objects.filter(pk__in=["house_rules", "welcome"], origin="seed").count() == 2
 
 
 def test_untouched_stale_list_row_is_ignored_when_saving_other_rows(admin_client, content):
     url, data, prefixes = open_list(admin_client)
-    Slide.objects.filter(pk="house_rules").update(duration_seconds=29)
+    other = Slide.objects.get(pk="house_rules")
+    other.duration_seconds = 29
+    other.save()
     del data[prefixes["welcome"] + "enabled"]
     data[prefixes["start_here"] + "priority"] = "37"
     assert admin_client.post(url, data).status_code == 302
@@ -179,3 +189,15 @@ def test_each_editable_list_checks_original_values(
         data[prefixes[pk] + field] = value
         response = admin_client.post(url, data)
         assert str(CHANGED_MEANWHILE) in response.content.decode(), model
+
+
+def test_list_versioning_preserves_none_without_marking_untouched_rows_changed():
+    from django import forms
+
+    from signage.concurrency import _restore_initial, _serialize_initial
+
+    assert _serialize_initial(None) is None
+    field = forms.CharField(required=False)
+    restored = _restore_initial(field, _serialize_initial(None))
+    assert restored is None
+    assert not field.has_changed(restored, "")

@@ -26,6 +26,7 @@ from signage.content.safe_yaml import load_yaml
 from signage.models import (
     LANGS,
     AnnouncementTemplate,
+    DisplaySettings,
     Event,
     Game,
     Origin,
@@ -156,7 +157,7 @@ def _seed_row(model, rows, report: Report, label: str, key: str, values: dict, *
         row.save()
         report.created += 1
     elif changed := _changed_fields(row, existing):
-        row.save(update_fields=[*changed, "updated_at"])
+        row.save(update_fields=[*changed, "updated_at", "version"])
         report.updated += 1
     else:
         return row, False
@@ -210,7 +211,7 @@ def load_event(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
         event.full_clean()
         changed = _changed_fields(event, original)
         if changed:
-            event.save(update_fields=changed)
+            event.save(update_fields=[*changed, "version"])
         report.created += int(is_new)
         report.updated += int(bool(changed) and not is_new)
     else:
@@ -239,7 +240,8 @@ def load_event(data: dict, *, overwrite: bool = False, prune: bool = False) -> R
     if event.current_phase is None:
         event.current_phase = Phase.objects.order_by("order").first()
         if event.current_phase:
-            event.save(update_fields=["current_phase"])
+            event.save(update_fields=["current_phase", "version"])
+    DisplaySettings.get_solo()
     return report
 
 
@@ -310,7 +312,7 @@ def _slide_defaults(data: dict, defaults: dict, order: int) -> dict:
         "source": data.get("source", "static"),
         "all_phases": data.get("phases") == "all",
         "duration_seconds": int(data.get("duration_seconds", defaults.get("duration_seconds", 15))),
-        "bilingual_mode": data.get("bilingual_mode", defaults.get("bilingual_mode", "alternate")),
+        "bilingual_mode": data.get("bilingual_mode", defaults.get("bilingual_mode", "stacked")),
         "priority": int(data.get("priority", defaults.get("priority", 50))),
         "order": order,
         "notes": (data.get("notes") or "").strip(),
@@ -396,8 +398,8 @@ def load_slides(data: dict, *, overwrite: bool = False, prune: bool = False) -> 
             _item_values(slide.items.all()) if key in rows else []
         )
         if not saved and (change_items or change_phases):
-            # Reverse items have no version of their own in an open slide edit.
-            slide.save(update_fields=["updated_at"])
+            # Bump the parent slide's revision when only its items or phases changed.
+            slide.save(update_fields=["updated_at", "version"])
             report.updated += 1
         if change_phases:
             slide.phases.set([phases[k] for k in sorted(wanted)])

@@ -77,6 +77,22 @@ def test_unresolved_placeholder_drops_the_slide(event, screen, at):
     assert any(w.startswith("wifi:") for w in bundle["warnings"])
 
 
+def test_safety_slide_stays_active_when_only_assembly_point_is_unset(event, screen, at):
+    _set_phase(event, "play")
+    event.assembly_point_hu = "CHANGE-ME"
+    event.assembly_point_en = "CHANGE-ME"
+    event.save()
+    bundle = build_bundle(screen, at(1))
+    assert "safety" in _slides(bundle)
+    safety = next(p for p in bundle["passes"] if p["slide"] == "safety")
+    assert len(safety["content"]["items"]) == 4
+    assert any("112" in item["hu"] for item in safety["content"]["items"])
+    assert any(
+        "safety: item omitted (unresolved placeholder assembly_point)" in w
+        for w in bundle["warnings"]
+    )
+
+
 def test_wifi_qr_payload(event, screen, at):
     _set_phase(event, "play")
     passes = build_bundle(screen, at(1))["passes"]
@@ -145,11 +161,24 @@ def test_every_live_match_gets_a_consecutive_pass_including_in_previews(
         assert all(p["duration_ms"] == 20000 for p in passes)
 
 
-def test_countdown_only_before_the_start(event, screen, at):
+def test_countdown_shows_live_grace_window_then_leaves_rotation(event, screen, at):
     _set_phase(event, "setup")
-    assert "doors_countdown" in _slides(build_bundle(screen, at(-2)))
-    bundle = build_bundle(screen, at(1))
-    assert "doors_countdown" not in _slides(bundle)
+    before = build_bundle(screen, at(-2))
+    assert "doors_countdown" in _slides(before)
+    assert (
+        next(p for p in before["passes"] if p["slide"] == "doors_countdown")["live"]["passed"]
+        is False
+    )
+
+    just_started = build_bundle(screen, at(0.1))
+    assert "doors_countdown" in _slides(just_started)
+    assert (
+        next(p for p in just_started["passes"] if p["slide"] == "doors_countdown")["live"]["passed"]
+        is True
+    )
+
+    later = build_bundle(screen, at(1))
+    assert "doors_countdown" not in _slides(later)
 
 
 def test_preview_renders_one_pass(event, screen, at):

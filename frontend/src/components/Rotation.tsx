@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import useEmblaCarousel from "embla-carousel-react";
-import Fade from "embla-carousel-fade";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 
 import type { Pass } from "../api/client";
 import { Progress } from "./Chrome";
 import { SlidePass } from "./SlidePass";
 
-/** Rotates the passes with Embla and a crossfade. Each pass is shown for its own
-    duration. Editing the visible duration restarts its timer and progress bar.
-    Reordering preserves the pass that was showing if it is still in the rotation.
+/** Rotates through passes one active slide at a time with a CSS fade-in.
+    Inactive slides unmount so background thumbnails are not re-fetched and ResizeObservers
+    only run for the visible slide. Editing the visible duration restarts its timer and
+    progress bar; reordering preserves the active pass if it is still in the rotation.
 
-    A pass that fails to render is left out of the rotation instead of taking the screen
-    down, and is tried again when its data changes. */
+    A pass that fails to render is skipped instead of taking the screen down, and is tried
+    again when its data changes. */
 export function Rotation({
   passes,
   showProgress,
@@ -34,75 +33,62 @@ export function Rotation({
     [passes, failed],
   );
 
-  const [emblaRef, embla] = useEmblaCarousel(
-    { loop: shown.length > 1, duration: 24, watchDrag: false, containScroll: false },
-    [Fade()],
-  );
-  const [index, setIndex] = useState(0);
-  const lastKey = useRef<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const index = useMemo(() => {
+    if (shown.length === 0) return -1;
+    if (activeKey !== null) {
+      const found = shown.findIndex((pass) => pass.key === activeKey);
+      if (found >= 0) return found;
+    }
+    return 0;
+  }, [shown, activeKey]);
 
-  useEffect(() => {
-    if (!embla) return;
-    const select = () => {
-      const current = embla.selectedScrollSnap();
-      setIndex(current);
-      const pass = shown[current];
-      if (pass) {
-        lastKey.current = pass.key;
-        onPassChange(pass);
-      }
-    };
-    const reinit = () => {
-      const wanted = shown.findIndex((pass) => pass.key === lastKey.current);
-      const target = wanted < 0 ? 0 : wanted;
-      if (target !== embla.selectedScrollSnap()) embla.scrollTo(target, true);
-      select();
-    };
-    embla.on("select", select);
-    embla.on("reInit", reinit);
-    reinit();
-    return () => {
-      embla.off("select", select);
-      embla.off("reInit", reinit);
-    };
-  }, [embla, shown, onPassChange]);
-
-  const current = shown[index];
+  const current = index >= 0 ? shown[index] : undefined;
   const currentKey = current?.key;
   const duration = current?.duration_ms;
   const rotates = !frozen && shown.length > 1;
 
-  // The timer belongs to the pass that is showing. It depends on the key and the duration,
-  // not on the pass object, so the poll that brings the same pass again every few seconds
-  // does not start it over, which would keep a long slide on the screen for ever.
   useEffect(() => {
-    if (!embla || !rotates || currentKey === undefined || duration === undefined) return;
-    const timer = window.setTimeout(() => embla.scrollNext(), duration);
-    return () => window.clearTimeout(timer);
-  }, [embla, rotates, currentKey, duration]);
+    if (!current) return;
+    if (current.key !== activeKey) {
+      setActiveKey(current.key);
+    }
+    onPassChange(current);
+  }, [current, activeKey, onPassChange]);
 
-  if (shown.length === 0) return <>{empty}</>;
+  // The timer belongs to the pass that is showing. It depends on the key and the duration,
+  // not on the pass object, so polling the same passes does not restart the slide timer.
+  useEffect(() => {
+    if (!rotates || currentKey === undefined || duration === undefined) return;
+    const timer = window.setTimeout(() => {
+      const pos = shown.findIndex((pass) => pass.key === currentKey);
+      const next = shown[(pos + 1) % shown.length];
+      if (next) setActiveKey(next.key);
+    }, duration);
+    return () => window.clearTimeout(timer);
+    // Intentionally excludes `shown` identity changes so bundle polls do not reset the timer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rotates, currentKey, duration, shown.length]);
+
+  if (!current) return <>{empty}</>;
 
   return (
-    <div className="relative h-full w-full">
-      <div className="embla h-full w-full overflow-hidden" ref={emblaRef}>
-        <div className="embla__container embla__fade flex h-full">
-          {shown.map((pass) => (
-            <div className="embla__slide h-full min-w-0 flex-[0_0_100%]" key={pass.key}>
-              <ErrorBoundary
-                fallback={null}
-                onError={(error) => {
-                  console.error(`slide ${pass.key} could not be shown and is skipped`, error);
-                  setFailed((before) => new Map(before).set(pass.key, pass));
-                }}
-              >
-                <SlidePass pass={pass} />
-              </ErrorBoundary>
-            </div>
-          ))}
-        </div>
+    <div className="relative h-full w-full overflow-hidden">
+      <div key={current.key} className="animate-slide-enter h-full w-full">
+        <ErrorBoundary
+          key={current.key}
+          fallback={null}
+          onError={(error) => {
+            console.error(`slide ${current.key} could not be shown and is skipped`, error);
+            const next = shown[(index + 1) % shown.length];
+            if (next && next.key !== current.key) setActiveKey(next.key);
+            setFailed((before) => new Map(before).set(current.key, current));
+          }}
+        >
+          <SlidePass pass={current} />
+        </ErrorBoundary>
       </div>
-      {showProgress && current && rotates ? (
+      {showProgress && rotates ? (
         <Progress durationMs={current.duration_ms} passKey={current.key} />
       ) : null}
     </div>

@@ -286,10 +286,8 @@ def test_one_request_refreshes_while_the_others_get_the_last_good_answer(content
     assert route.call_count == 1
 
 
-def test_refresh_lock_is_shared_between_threads_and_released(settings, tmp_path):
+def test_refresh_lock_is_shared_between_threads_and_released():
     from concurrent.futures import ThreadPoolExecutor
-
-    settings.SIGNAGE_LOCK_DIR = str(tmp_path / "locks")
 
     def competing() -> bool:
         with refresh_lock("streams-test") as acquired:
@@ -412,7 +410,8 @@ def test_thumbnails_come_from_the_address_streams_was_configured_with(content):
     )
     assert client.fetch_bytes("/streams/1/thumbnail/") == (b"img", "image/jpeg")
     assert internal.call_count == 2 and public.call_count == 0
-    assert internal.calls.last.request.headers["Authorization"].startswith("Basic ")
+    # Public thumbnail fetches never forward upstream credentials to arbitrary paths.
+    assert "Authorization" not in internal.calls.last.request.headers
 
 
 @respx.mock
@@ -454,6 +453,68 @@ def test_only_pictures_are_passed_on_as_thumbnails(content):
     )
     with pytest.raises(ValueError, match="not a picture"):
         client.fetch_bytes("/page")
-    for url in ("ftp://streams.example/x.jpg", "javascript:alert(1)", "x.jpg"):
+    for url in (
+        "ftp://streams.example/x.jpg",
+        "javascript:alert(1)",
+        "x.jpg",
+        "/streams/../admin/secret.jpg",
+        "/admin/secret.png",
+        "/api/v1/streams/",
+    ):
         with pytest.raises(ValueError, match="not a thumbnail address"):
             client.fetch_bytes(url)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1:8000/api",
+        "http://localhost:8000/api",
+        "http://sub.localhost/api",
+        "http://[::1]:8000/api",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0:8000/api",
+    ],
+)
+def test_upstream_url_blocks_loopback_metadata_and_unspecified(bad_url):
+    from signage.models import validate_upstream_url
+
+    with pytest.raises(ValidationError):
+        validate_upstream_url(bad_url)
+
+
+@pytest.mark.parametrize(
+    "allowed_url",
+    [
+        "http://streams-web:8000/api/v1",
+        "http://10.0.1.5:8080/api",
+        "http://192.168.10.20/api",
+        "https://streams.ctrl-alt-gg.hu/api/v1",
+    ],
+)
+def test_upstream_url_allows_lan_and_docker_hosts(allowed_url):
+    from signage.models import validate_upstream_url
+
+    validate_upstream_url(allowed_url)
+
+
+def test_parse_streams_skips_malformed_stream_ids():
+    payload = {
+        "source": {"status": "fresh", "observed_at": "2026-10-03T19:00:00Z", "age_seconds": 1},
+        "results": [
+            {"id": "live/arena", "effective_name": "Bad slash", "status": "live"},
+            {"id": "", "effective_name": "Empty", "status": "live"},
+            {"id": "valid-id_1", "effective_name": "Good", "status": "live"},
+        ],
+    }
+    parsed = parse_streams(payload)
+    assert [c["id"] for c in parsed["live"]] == ["valid-id_1"]
+
+
+def test_verify_tls_changes_integration_fingerprint(db):
+    row = Integration.objects.get(kind="streams")
+    row.base_url = "https://streams.example/api/v1"
+    row.verify_tls = True
+    first = row.fingerprint
+    row.verify_tls = False
+    assert row.fingerprint != first

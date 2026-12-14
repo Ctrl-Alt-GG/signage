@@ -1,32 +1,80 @@
-import type { IconName } from "lucide-react/dynamic";
-import { lazy, Suspense, useContext, type ReactNode } from "react";
-import { ErrorBoundary } from "react-error-boundary";
-import { CompactSlide } from "../lib/stage";
-import { FitText } from "../components/FitText";
+import {
+  AlertTriangle,
+  Bus,
+  Check,
+  Clock,
+  Download,
+  Flame,
+  Gamepad2,
+  Headphones,
+  HelpCircle,
+  Info,
+  Mic,
+  Radio,
+  Server,
+  Shield,
+  Star,
+  Trophy,
+  Tv,
+  Users,
+  Utensils,
+  Wifi,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
+import { useContext, type ReactNode } from "react";
 
 import type { Bilingual, Pass, PassLang, SlideItem } from "../api/client";
+import { FitText } from "../components/FitText";
 import { Markdown } from "../components/Markdown";
 import { Text, UI, joined, pick, ui } from "../lib/i18n";
+import { CompactSlide } from "../lib/stage";
+
+/** Curated static icon map so Vite does not emit 1,500+ dynamic icon chunks. */
+const ICONS: Readonly<Record<string, LucideIcon>> = {
+  "alert-triangle": AlertTriangle,
+  bus: Bus,
+  check: Check,
+  clock: Clock,
+  download: Download,
+  flame: Flame,
+  "gamepad-2": Gamepad2,
+  headphones: Headphones,
+  "help-circle": HelpCircle,
+  info: Info,
+  mic: Mic,
+  radio: Radio,
+  server: Server,
+  shield: Shield,
+  star: Star,
+  trophy: Trophy,
+  tv: Tv,
+  users: Users,
+  utensils: Utensils,
+  wifi: Wifi,
+  zap: Zap,
+};
 
 export function Kicker({ pass }: { pass: Pass }) {
   const text = joined(pass.content.kicker, pass.lang);
   if (!text) return null;
   return (
-    <p className="text-[30px] font-semibold uppercase leading-tight tracking-[0.12em] text-ink-muted">
+    <p className="text-[28px] font-semibold uppercase leading-tight tracking-[0.12em] text-ink-muted">
       {text}
     </p>
   );
 }
 
 export function Title({ pass, size = 72 }: { pass: Pass; size?: number }) {
+  const compact = useContext(CompactSlide);
   return (
-    <div style={{ fontSize: useContext(CompactSlide) ? Math.min(size, 52) : size }} className="max-w-[1400px]">
+    <div style={{ fontSize: compact ? Math.min(size, 52) : size }} className="max-w-[1400px]">
       <Text
         text={pass.content.title}
         lang={pass.lang}
         as="h1"
-        className="font-extrabold leading-[1.1] tracking-[-0.02em] [text-wrap:balance]"
-        secondaryClassName="text-[0.7em] font-semibold"
+        className="font-extrabold leading-[1.08] tracking-[-0.02em] [text-wrap:balance]"
+        secondaryClassName="text-[0.62em] font-semibold leading-[1.15]"
       />
     </div>
   );
@@ -38,7 +86,7 @@ export function Body({ pass, size = 44 }: { pass: Pass; size?: number }) {
   if (pass.lang !== "both") {
     const value = pick(body, pass.lang);
     return value ? (
-      <p className="clamp-3 max-w-[1400px] font-medium leading-[1.3]" style={{ fontSize: size }}>
+      <p className="line-clamp-3 max-w-[1400px] font-medium leading-[1.3]" style={{ fontSize: size }}>
         <Markdown text={value} />
       </p>
     ) : null;
@@ -48,12 +96,12 @@ export function Body({ pass, size = 44 }: { pass: Pass; size?: number }) {
   return (
     <div className="max-w-[1400px] space-y-2">
       {hu ? (
-        <p className="clamp-3 font-medium leading-[1.3]" style={{ fontSize: size }}>
+        <p className="line-clamp-3 font-medium leading-[1.3]" style={{ fontSize: size }}>
           <Markdown text={hu} />
         </p>
       ) : null}
       {en ? (
-        <p className="clamp-2 font-medium leading-[1.3] text-ink-muted" style={{ fontSize: size * 0.7 }}>
+        <p className="line-clamp-2 font-medium leading-[1.3] text-ink-muted" style={{ fontSize: size * 0.7 }}>
           <Markdown text={en} />
         </p>
       ) : null}
@@ -68,7 +116,7 @@ export function Footer({ pass, stale = false }: { pass: Pass; stale?: boolean })
     <p className="mt-auto flex items-center gap-4 text-[28px] font-medium leading-tight text-ink-muted">
       {text ? <Markdown text={text} /> : null}
       {stale ? (
-        <span className="badge badge-outline h-[36px] border-ink-dim px-3 text-[22px] text-ink-dim">
+        <span className="inline-flex h-[36px] items-center rounded-full border border-ink-dim px-3 text-[22px] text-ink-dim">
           {ui("stale", pass.lang)}
         </span>
       ) : null}
@@ -76,26 +124,14 @@ export function Footer({ pass, stale = false }: { pass: Pass; stale?: boolean })
   );
 }
 
-const DynamicIcon = lazy(() =>
-  import("lucide-react/dynamic").then(({ DynamicIcon }) => ({ default: DynamicIcon })),
-);
-
 export function ItemIcon({ name, index }: { name?: string; index: number }) {
+  const Icon = name ? ICONS[name.toLowerCase()] : undefined;
   return (
     <span
-      className="flex w-[48px] shrink-0 justify-center font-mono font-bold leading-none text-brand-500 tabular"
+      className="flex w-[48px] shrink-0 justify-center font-mono font-bold leading-none text-brand-400 tabular-nums"
       style={{ fontSize: "0.9em", paddingTop: "0.15em" }}
     >
-      {name ? (
-        <ErrorBoundary key={name} fallback={<>{index + 1}</>}>
-          <Suspense fallback={index + 1}>
-            <DynamicIcon name={name as IconName} size="1em" strokeWidth={2.5}
-              aria-hidden fallback={() => <>{index + 1}</>} />
-          </Suspense>
-        </ErrorBoundary>
-      ) : (
-        index + 1
-      )}
+      {Icon ? <Icon size="1em" strokeWidth={2.5} aria-hidden /> : index + 1}
     </span>
   );
 }
@@ -184,8 +220,8 @@ export function Card({
 
 export function typeAccent(type: string): string {
   if (type === "break") return "#e8b923";
-  if (type === "highlight") return "#aa0000";
-  return "rgba(170, 0, 0, 0.6)";
+  if (type === "highlight") return "#dd2525";
+  return "#f14848";
 }
 
 export function SectionLabel({ children }: { children: ReactNode }) {

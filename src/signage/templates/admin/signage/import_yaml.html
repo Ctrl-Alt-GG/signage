@@ -3,6 +3,28 @@
 {% block content %}
 <div id="content-main">
   <p>{% translate "Upload a YAML file in the same shape as the file under content/ in the repository. Rows are matched by their key and updated. Rows edited in the admin are skipped and rows deleted in the admin stay deleted, unless you tick overwrite. Nothing is saved when the file has a mistake in it." %}</p>
+  {% if preview_report %}
+  <div class="module signage-preview-report">
+    <h2>{% translate "Dry-run preview (nothing was saved)" %}</h2>
+    <div class="signage-panel-body">
+      <p><strong>{{ preview_report.summary }}</strong></p>
+      {% if preview_report.removed %}
+      <p>{% translate "Would remove:" %} {{ preview_report.removed|join:", " }}</p>
+      {% endif %}
+      {% if preview_report.skipped %}
+      <p>{% translate "Would skip:" %} {{ preview_report.skipped|join:", " }}</p>
+      {% endif %}
+      {% if preview_report.warnings %}
+      <ul>
+        {% for warning in preview_report.warnings %}
+        <li>{{ warning }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <p class="help">{% translate "Select the file again and click Import to apply these changes." %}</p>
+    </div>
+  </div>
+  {% endif %}
   <form method="post" enctype="multipart/form-data">
     {% csrf_token %}
     <fieldset class="module aligned">
@@ -15,6 +37,7 @@
       {% endfor %}
     </fieldset>
     <div class="submit-row">
+      <input type="submit" name="preview" value="{% translate 'Preview changes (dry run)' %}">
       <input type="submit" class="default" value="{% translate 'Import' %}">
     </div>
   </form>

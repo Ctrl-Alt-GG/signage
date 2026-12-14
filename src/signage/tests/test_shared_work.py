@@ -19,8 +19,7 @@ WAIT = 5
 
 
 @pytest.fixture(autouse=True)
-def clear_cache(settings, tmp_path):
-    settings.SIGNAGE_LOCK_DIR = str(tmp_path / "locks")
+def clear_cache():
     cache.clear()
     yield
     cache.clear()

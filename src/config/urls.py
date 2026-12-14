@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
-from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerSplitView
+from drf_spectacular.views import SpectacularAPIView
 from health_check.views import HealthCheckView
 from rest_framework.permissions import IsAdminUser
 
@@ -12,12 +12,6 @@ urlpatterns = [
         "api/schema/",
         SpectacularAPIView.as_view(permission_classes=(IsAdminUser,)),
         name="schema",
-    ),
-    path(
-        "api/docs/",
-        # The split view serves its start-up script as a file, which the CSP allows.
-        SpectacularSwaggerSplitView.as_view(url_name="schema", permission_classes=(IsAdminUser,)),
-        name="api-docs",
     ),
     path(
         "health/",

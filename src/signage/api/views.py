@@ -68,7 +68,7 @@ def _enabled_screen(slug: str) -> Screen:
 
 
 def _is_staff(request) -> bool:
-    return settings.DEBUG or bool(getattr(request.user, "is_staff", False))
+    return bool(getattr(request.user, "is_staff", False))
 
 
 class ScreenListView(APIView):
@@ -167,18 +167,20 @@ class ActiveAnnouncementsView(APIView):
 def background(request) -> HttpResponse:
     """The SVG background: the admin upload when present, else the bundled artwork."""
     display = DisplaySettings.get_solo()
+    version = display.background_version
     handle = None
     if display.background:
         try:
-            handle = display.background.open("rb")
+            handle = display.background.storage.open(display.background.name, "rb")
         except OSError:
             # The row outlived its file, as after restoring a database without the
             # uploads. Every screen would lose its background over it.
             handle = None
-    response = FileResponse(handle or BUNDLED_BACKGROUND.open("rb"), content_type="image/svg+xml")
+    stream = handle if handle is not None else BUNDLED_BACKGROUND.open("rb")
+    response = FileResponse(stream, content_type="image/svg+xml")
     # The bundle names this address with the version of the artwork, so a copy can be
     # kept for as long as the address stays the same.
-    versioned = request.GET.get("v") == display.background_version
+    versioned = request.GET.get("v") == version
     response["Cache-Control"] = "public, max-age=86400" if versioned else "no-cache"
     return _inert(response)
 

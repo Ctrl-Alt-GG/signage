@@ -1,10 +1,15 @@
-"""Validation rules for content/*.yaml. Pure functions, no Django imports, so
-scripts/render_content.py can use them without the application installed."""
+"""Validation rules for content/*.yaml using Pydantic v2 schemas. Pure Python (no Django
+imports), so scripts/render_content.py can use them without the application installed."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 BANNED_GLYPHS = {
     chr(0x2013): "en dash",
@@ -37,6 +42,7 @@ SOURCES = set(LAYOUT_SOURCES.values())
 LANGS = ("hu", "en")
 MAX_ITEMS = 6
 MAX_SPLIT_ITEMS = 4
+MAX_ANNOUNCEMENT_CHARS = 300
 
 # A placeholder is a lowercase name in braces, such as {wifi_ssid} or {team1}. Any other
 # brace is ordinary text.
@@ -54,6 +60,8 @@ EVENT_PLACEHOLDERS = (
     "email",
 )
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):[0-5]\d")
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+SCHEDULE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 
 
 class LintError(Exception):
@@ -81,44 +89,6 @@ def unknown_placeholders(text: object) -> list[str]:
     return sorted(set(PLACEHOLDER_RE.findall(text)) - set(EVENT_PLACEHOLDERS))
 
 
-def require_list(value: object, where: str) -> list:
-    if not isinstance(value, list):
-        raise LintError(f"{where}: expected a list")
-    return value
-
-
-def require_mappings(value: object, where: str) -> list[dict]:
-    rows = require_list(value, where)
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            raise LintError(f"{where}[{index}]: expected a mapping")
-    return rows
-
-
-def require_time(value: object, where: str) -> str:
-    """A wall-clock time. YAML reads an unquoted 10:00 as the number 600, so the quotes are
-    part of the format."""
-    if not isinstance(value, str) or not TIME_RE.fullmatch(value):
-        raise LintError(f'{where}: expected a quoted time such as "10:00", found {value!r}')
-    return value
-
-
-def require_day_offset(value: object, where: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 7:
-        raise LintError(f"{where}: day_offset must be a whole number of days, found {value!r}")
-    return value
-
-
-def require_placeholders(value: dict, where: str) -> None:
-    for lang in LANGS:
-        if unknown := unknown_placeholders(value.get(lang)):
-            names = ", ".join(f"{{{name}}}" for name in unknown)
-            raise LintError(
-                f"{where}.{lang}: unknown placeholder {names}; "
-                f"the event provides {', '.join(EVENT_PLACEHOLDERS)}"
-            )
-
-
 def lint_text(text: str, where: str) -> None:
     for lineno, line in enumerate(text.splitlines(), start=1):
         for glyph, label in BANNED_GLYPHS.items():
@@ -126,149 +96,436 @@ def lint_text(text: str, where: str) -> None:
                 raise LintError(f"{where}:{lineno}: {label} found")
 
 
-def require_bilingual(value: object, where: str) -> dict:
-    if not isinstance(value, dict):
-        raise LintError(f"{where}: expected a mapping with hu and en")
-    for lang in LANGS:
-        if not isinstance(value.get(lang), str) or not value[lang].strip():
-            raise LintError(f"{where}: missing or empty '{lang}'")
+def _check_quoted_time(value: Any) -> str:
+    if not isinstance(value, str) or not TIME_RE.fullmatch(value):
+        raise ValueError(f'expected a quoted time such as "10:00", found {value!r}')
     return value
+
+
+def _check_day_offset(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 7:
+        raise ValueError(f"day_offset must be a whole number of days (0 to 7), found {value!r}")
+    return value
+
+
+def _check_placeholders(text: str, lang: str) -> None:
+    if unknown := unknown_placeholders(text):
+        names = ", ".join(f"{{{name}}}" for name in unknown)
+        raise ValueError(
+            f"{lang}: unknown placeholder {names}; "
+            f"the event provides {', '.join(EVENT_PLACEHOLDERS)}"
+        )
+
+
+def _format_validation_error(prefix: str, error: ValidationError) -> str:
+    first = error.errors()[0]
+    loc = ".".join(str(part) for part in first["loc"])
+    msg = first["msg"]
+    if msg.startswith("Value error, "):
+        msg = msg.removeprefix("Value error, ")
+    err_type = first["type"]
+    if err_type == "list_type":
+        msg = "expected a list"
+    elif err_type in ("dict_type", "model_type", "model_attributes_type"):
+        msg = "expected a mapping"
+    where = f"{prefix}:{loc}" if loc else prefix
+    return f"{where}: {msg}"
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class BilingualText(_StrictModel):
+    hu: Any = None
+    en: Any = None
+
+    @model_validator(mode="after")
+    def _both_non_empty(self) -> BilingualText:
+        for lang in LANGS:
+            value = getattr(self, lang)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"missing or empty '{lang}'")
+        return self
+
+
+class SlideText(BilingualText):
+    @model_validator(mode="after")
+    def _known_placeholders(self) -> SlideText:
+        for lang in LANGS:
+            _check_placeholders(getattr(self, lang), lang)
+        return self
+
+
+class SlideItemSchema(SlideText):
+    icon: str = ""
+
+
+class SlideColumnSchema(_StrictModel):
+    title: SlideText
+    items: list[SlideItemSchema] = Field(default_factory=list)
+
+    @field_validator("items")
+    @classmethod
+    def _limit_items(cls, value: list[SlideItemSchema]) -> list[SlideItemSchema]:
+        if len(value) > MAX_SPLIT_ITEMS:
+            raise ValueError(f"at most {MAX_SPLIT_ITEMS} items are shown in one column")
+        return value
+
+
+class SlideLinkSchema(_StrictModel):
+    url: str
+    label: SlideText | None = None
+    qr: bool = False
+
+    @field_validator("url")
+    @classmethod
+    def _non_empty_url(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("link url must not be empty")
+        return value
+
+
+class SlideDefaultsSchema(_StrictModel):
+    duration_seconds: int = Field(default=15, ge=5, le=120)
+    priority: int = Field(default=50, ge=0, le=100)
+    bilingual_mode: Literal["alternate", "stacked"] = "stacked"
+
+
+class SlideSchema(_StrictModel):
+    id: str
+    layout: str
+    source: str = "static"
+    phases: Any = None
+    duration_seconds: int | None = Field(default=None, ge=5, le=120)
+    priority: int | None = Field(default=None, ge=0, le=100)
+    bilingual_mode: Literal["alternate", "stacked"] = "stacked"
+    kicker: SlideText | None = None
+    title: SlideText
+    body: SlideText | None = None
+    footer: SlideText | None = None
+    empty: SlideText | None = None
+    items: list[SlideItemSchema] = Field(default_factory=list)
+    columns: list[SlideColumnSchema] = Field(default_factory=list)
+    columns_labels: dict[str, BilingualText] = Field(default_factory=dict)
+    sections: dict[str, BilingualText] = Field(default_factory=dict)
+    link: SlideLinkSchema | None = None
+
+    @field_validator("id")
+    @classmethod
+    def _non_empty_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("slide id missing")
+        return value
+
+    @field_validator("layout")
+    @classmethod
+    def _known_layout(cls, value: str) -> str:
+        if value not in LAYOUTS:
+            raise ValueError(f"unknown layout {value!r}")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def _known_source(cls, value: str) -> str:
+        if value not in SOURCES:
+            raise ValueError(f"unknown source {value!r}")
+        return value
+
+    @field_validator("items")
+    @classmethod
+    def _max_items(cls, value: list[SlideItemSchema]) -> list[SlideItemSchema]:
+        if len(value) > MAX_ITEMS:
+            raise ValueError(f"at most {MAX_ITEMS} items are shown on one slide")
+        return value
+
+    @model_validator(mode="after")
+    def _check_layout_rules(self) -> SlideSchema:
+        if problem := source_problem(self.layout, self.source):
+            raise ValueError(problem)
+        if self.phases != "all" and (
+            not isinstance(self.phases, list)
+            or not self.phases
+            or not all(isinstance(p, str) for p in self.phases)
+        ):
+            raise ValueError("phases must be 'all' or a non-empty list")
+        split = self.layout == "split"
+        if split and self.items:
+            raise ValueError("a split slide lists its items under its two columns")
+        if split and len(self.columns) != 2:
+            raise ValueError("split layout needs exactly two columns")
+        if not split and self.columns:
+            raise ValueError("only the split layout shows columns")
+        return self
+
+
+class SlidesFileSchema(_StrictModel):
+    defaults: SlideDefaultsSchema = Field(default_factory=SlideDefaultsSchema)
+    slides: list[SlideSchema] = Field(default_factory=list)
+
+
+class ScheduleEntrySchema(_StrictModel):
+    key: str
+    time: Any
+    day_offset: Any = 0
+    type: Literal["play", "break", "highlight"]
+    game: str = ""
+    label: str = ""
+    title: BilingualText
+    note: BilingualText | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _slug_key(cls, value: str) -> str:
+        if not SCHEDULE_KEY_RE.fullmatch(value):
+            raise ValueError(f"key missing or not a lowercase slug: {value!r}")
+        return value
+
+    @field_validator("time")
+    @classmethod
+    def _quoted_time(cls, value: Any) -> str:
+        return _check_quoted_time(value)
+
+    @field_validator("day_offset")
+    @classmethod
+    def _valid_offset(cls, value: Any) -> int:
+        return _check_day_offset(value)
+
+
+class ScheduleFileSchema(_StrictModel):
+    entries: list[ScheduleEntrySchema] = Field(default_factory=list)
+
+
+class AnnouncementTemplateSchema(_StrictModel):
+    key: str
+    level: Literal["info", "warning", "urgent"]
+    takeover: bool = False
+    text: BilingualText
+
+    @field_validator("key")
+    @classmethod
+    def _non_empty_key(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("every template needs a key")
+        return value
+
+    @model_validator(mode="after")
+    def _text_fits_column(self) -> AnnouncementTemplateSchema:
+        for lang in LANGS:
+            if len(getattr(self.text, lang)) > MAX_ANNOUNCEMENT_CHARS:
+                raise ValueError(f"text.{lang}: at most {MAX_ANNOUNCEMENT_CHARS} characters")
+        return self
+
+
+class AnnouncementsFileSchema(_StrictModel):
+    templates: list[AnnouncementTemplateSchema] = Field(default_factory=list)
+
+
+class PhaseSchema(_StrictModel):
+    key: str
+    starts: Any
+    day_offset: Any = 0
+    hu: Any = None
+    en: Any = None
+
+    @field_validator("key")
+    @classmethod
+    def _non_empty_key(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("every phase needs a key")
+        return value
+
+    @field_validator("starts")
+    @classmethod
+    def _quoted_start(cls, value: Any) -> str:
+        return _check_quoted_time(value)
+
+    @field_validator("day_offset")
+    @classmethod
+    def _valid_offset(cls, value: Any) -> int:
+        return _check_day_offset(value)
+
+    @model_validator(mode="after")
+    def _bilingual_names(self) -> PhaseSchema:
+        BilingualText(hu=self.hu, en=self.en)
+        return self
+
+
+class TransitStopSchema(_StrictModel):
+    mode: str
+    stop: str
+    distance_m: int = Field(ge=0)
+    lines: list[str] = Field(default_factory=list)
+    night_lines: list[str] = Field(default_factory=list)
+
+
+class EventDetailsSchema(_StrictModel):
+    name: str | None = None
+    tagline: str = ""
+    starts_at: str | None = None
+    ends_at: str | None = None
+    timezone: str | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (KeyError, ValueError) as error:
+                raise ValueError(f"unknown IANA time zone {value!r}") from error
+        return value
+
+    @model_validator(mode="after")
+    def _ends_after_start(self) -> EventDetailsSchema:
+        if self.starts_at is not None or self.ends_at is not None:
+            if not self.starts_at or not self.ends_at:
+                raise ValueError("starts_at and ends_at must both be set")
+            try:
+                start = datetime.fromisoformat(self.starts_at)
+                end = datetime.fromisoformat(self.ends_at)
+            except ValueError as error:
+                raise ValueError(f"invalid ISO datetime: {error}") from error
+            if start.tzinfo is None or end.tzinfo is None:
+                raise ValueError("starts_at and ends_at must include a timezone offset")
+            if end <= start:
+                raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class VenueSchema(_StrictModel):
+    name: str = ""
+    address: str = ""
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    transit: list[TransitStopSchema] = Field(default_factory=list)
+
+
+class EventFileSchema(_StrictModel):
+    phases: list[PhaseSchema]
+    event: EventDetailsSchema
+    venue: VenueSchema
+    wifi: dict[str, Any]
+    links: dict[str, str]
+    organizers: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
+
+
+class GameColorSchema(_StrictModel):
+    bg: str = "#777777"
+    text: str = "#000000"
+
+    @field_validator("bg", "text")
+    @classmethod
+    def _hex_color(cls, value: str) -> str:
+        if not HEX_COLOR_RE.fullmatch(value):
+            raise ValueError(f"expected a six digit hex colour like #aa0000, found {value!r}")
+        return value
+
+
+class GameSchema(_StrictModel):
+    slug: str
+    name: str
+    short: str = ""
+    hosted: bool = False
+    tournament: bool = False
+    projectile_keys: list[str] = Field(default_factory=list)
+    color: GameColorSchema = Field(default_factory=GameColorSchema)
+
+    @field_validator("slug")
+    @classmethod
+    def _non_empty_slug(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("slug missing")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _non_empty_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("name is required")
+        return value
+
+
+class GamesFileSchema(_StrictModel):
+    games: list[GameSchema] = Field(default_factory=list)
+
+
+def _validate[M: BaseModel](schema: type[M], data: object, prefix: str) -> M:
+    if not isinstance(data, dict):
+        raise LintError(f"{prefix}: expected a mapping")
+    try:
+        return schema.model_validate(data)
+    except ValidationError as error:
+        raise LintError(_format_validation_error(prefix, error)) from error
 
 
 def lint_slides(slides: dict, phases: Iterable[str]) -> None:
     phase_keys = set(phases)
+    parsed = _validate(SlidesFileSchema, slides, "slides.yaml")
     seen: set[str] = set()
-    for slide in require_mappings(slides.get("slides", []), "slides.yaml:slides"):
-        sid = slide.get("id")
-        if not sid or sid in seen:
-            raise LintError(f"slide id missing or duplicated: {sid!r}")
-        seen.add(sid)
-        where = f"slides.yaml:{sid}"
-        if slide.get("layout") not in LAYOUTS:
-            raise LintError(f"{where}: unknown layout {slide.get('layout')!r}")
-        if slide.get("source", "static") not in SOURCES:
-            raise LintError(f"{where}: unknown source {slide.get('source')!r}")
-        if problem := source_problem(slide["layout"], slide.get("source", "static")):
-            raise LintError(f"{where}: {problem}")
-        slide_phases = slide.get("phases")
-        if slide_phases != "all":
-            if not isinstance(slide_phases, list) or not slide_phases:
-                raise LintError(f"{where}: phases must be 'all' or a non-empty list")
-            unknown = set(slide_phases) - phase_keys
+    for slide in parsed.slides:
+        if slide.id in seen:
+            raise LintError(f"slides.yaml: duplicated slide id {slide.id!r}")
+        seen.add(slide.id)
+        if slide.phases != "all":
+            unknown = set(slide.phases) - phase_keys
             if unknown:
-                raise LintError(f"{where}: unknown phases {sorted(unknown)}")
-        if slide.get("bilingual_mode", "alternate") not in ("alternate", "stacked"):
-            raise LintError(f"{where}: bilingual_mode must be alternate or stacked")
-        if "title" not in slide:
-            raise LintError(f"{where}: title is required")
-        for key in ("kicker", "title", "body", "footer", "empty"):
-            if key in slide:
-                require_placeholders(require_bilingual(slide[key], f"{where}.{key}"), where)
-        items = require_mappings(slide.get("items", []), f"{where}.items")
-        split = slide.get("layout") == "split"
-        # The split layout shows the items of its columns, and the other layouts have none.
-        if split and items:
-            raise LintError(f"{where}: a split slide lists its items under its two columns")
-        if len(items) > MAX_ITEMS:
-            raise LintError(f"{where}: at most {MAX_ITEMS} items are shown on one slide")
-        for index, item in enumerate(items):
-            require_placeholders(require_bilingual(item, f"{where}.items[{index}]"), where)
-        columns = require_mappings(slide.get("columns", []), f"{where}.columns")
-        if split and len(columns) != 2:
-            raise LintError(f"{where}: split layout needs exactly two columns")
-        if not split and columns:
-            raise LintError(f"{where}: only the split layout shows columns")
-        for cindex, column in enumerate(columns):
-            here = f"{where}.columns[{cindex}]"
-            require_placeholders(require_bilingual(column.get("title"), f"{here}.title"), where)
-            column_items = require_mappings(column.get("items", []), f"{here}.items")
-            if len(column_items) > MAX_SPLIT_ITEMS:
-                raise LintError(f"{here}: at most {MAX_SPLIT_ITEMS} items are shown in one column")
-            for index, item in enumerate(column_items):
-                require_placeholders(require_bilingual(item, f"{here}.items[{index}]"), where)
-        for group in ("columns_labels", "sections"):
-            for key, value in (slide.get(group) or {}).items():
-                require_bilingual(value, f"{where}.{group}.{key}")
-        link = slide.get("link")
-        if link is not None and not isinstance(link, dict):
-            raise LintError(f"{where}.link: expected a mapping")
-        if link and "label" in link:
-            require_placeholders(require_bilingual(link["label"], f"{where}.link.label"), where)
+                raise LintError(f"slides.yaml:{slide.id}: unknown phases {sorted(unknown)}")
 
 
 def lint_schedule(schedule: dict, games: Iterable[str]) -> None:
     game_slugs = set(games)
+    parsed = _validate(ScheduleFileSchema, schedule, "schedule.yaml")
     keys: set[str] = set()
     previous: tuple[int, str] | None = None
-    entries = require_mappings(schedule.get("entries", []), "schedule.yaml:entries")
-    for index, entry in enumerate(entries):
+    for index, entry in enumerate(parsed.entries):
         where = f"schedule.yaml:entries[{index}]"
-        key = entry.get("key")
-        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,59}", key):
-            raise LintError(f"{where}: key missing or not a lowercase slug: {key!r}")
-        if key in keys:
-            raise LintError(f"{where}: duplicated key {key!r}")
-        keys.add(key)
-        if entry.get("type") not in ("play", "break", "highlight"):
-            raise LintError(f"{where}: type must be play, break or highlight")
-        require_bilingual(entry.get("title"), f"{where}.title")
-        if "note" in entry:
-            require_bilingual(entry["note"], f"{where}.note")
-        if entry.get("game") and entry["game"] not in game_slugs:
-            raise LintError(f"{where}: unknown game slug {entry['game']!r}")
-        hours, minutes = require_time(entry.get("time"), f"{where}.time").split(":")
+        if entry.key in keys:
+            raise LintError(f"{where}: duplicated key {entry.key!r}")
+        keys.add(entry.key)
+        if entry.game and entry.game not in game_slugs:
+            raise LintError(f"{where}: unknown game slug {entry.game!r}")
+        hours, minutes = entry.time.split(":")
         # Zero-padded, so that the comparison below reads 9:00 as earlier than 10:00.
-        moment = (
-            require_day_offset(entry.get("day_offset", 0), where),
-            f"{int(hours):02d}:{minutes}",
-        )
-        # The entries are listed in the order they happen. One that goes back in time is
-        # nearly always a slot after midnight that still says day 0: it would sort before
-        # the event and never become the current one.
+        moment = (entry.day_offset, f"{int(hours):02d}:{minutes}")
         if previous is not None and moment < previous:
             raise LintError(
-                f"{where}: {entry['time']} on day {moment[0]} is before the entry above it; "
+                f"{where}: {entry.time} on day {moment[0]} is before the entry above it; "
                 "a slot after midnight needs day_offset: 1"
             )
         previous = moment
 
 
 def lint_announcements(announcements: dict) -> None:
-    templates = require_mappings(announcements.get("templates", []), "announcements.yaml:templates")
-    for template in templates:
-        where = f"announcements.yaml:{template.get('key')}"
-        if not template.get("key"):
-            raise LintError("announcements.yaml: every template needs a key")
-        if template.get("level") not in ("info", "warning", "urgent"):
-            raise LintError(f"{where}: level must be info, warning or urgent")
-        require_bilingual(template.get("text"), f"{where}.text")
+    parsed = _validate(AnnouncementsFileSchema, announcements, "announcements.yaml")
+    seen: set[str] = set()
+    for template in parsed.templates:
+        if template.key in seen:
+            raise LintError(f"announcements.yaml: duplicated key {template.key!r}")
+        seen.add(template.key)
 
 
 def lint_event(event: dict) -> None:
+    if not isinstance(event, dict):
+        raise LintError("event.yaml: expected a mapping")
     for key in ("event", "venue", "wifi", "links", "phases"):
         if key not in event:
             raise LintError(f"event.yaml: missing top-level key {key!r}")
-    for key in ("event", "venue", "wifi", "links"):
-        if not isinstance(event[key], dict):
-            raise LintError(f"event.yaml: {key} must be a mapping")
-    for phase in require_mappings(event["phases"], "event.yaml:phases"):
-        if not phase.get("key"):
-            raise LintError("event.yaml: every phase needs a key")
-        where = f"event.yaml:phases.{phase['key']}"
-        require_time(phase.get("starts"), f"{where}.starts")
-        require_day_offset(phase.get("day_offset", 0), where)
-        require_bilingual({"hu": phase.get("hu"), "en": phase.get("en")}, where)
+    parsed = _validate(EventFileSchema, event, "event.yaml")
+    seen: set[str] = set()
+    for phase in parsed.phases:
+        if phase.key in seen:
+            raise LintError(f"event.yaml: duplicated phase key {phase.key!r}")
+        seen.add(phase.key)
 
 
 def lint_games(games: dict) -> None:
+    parsed = _validate(GamesFileSchema, games, "games.yaml")
     seen: set[str] = set()
-    for game in require_mappings(games.get("games", []), "games.yaml:games"):
-        slug = game.get("slug")
-        if not slug or slug in seen:
-            raise LintError(f"games.yaml: slug missing or duplicated: {slug!r}")
-        seen.add(slug)
-        if not game.get("name"):
-            raise LintError(f"games.yaml:{slug}: name is required")
+    for game in parsed.games:
+        if game.slug in seen:
+            raise LintError(f"games.yaml: duplicated slug {game.slug!r}")
+        seen.add(game.slug)
 
 
 def lint_all(event: dict, slides: dict, schedule: dict, games: dict, announcements: dict) -> None:

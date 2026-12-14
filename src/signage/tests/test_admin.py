@@ -189,7 +189,6 @@ def _integration_form(row: Integration, **changes) -> dict:
         "token": "",
         "header_name": row.header_name,
         "verify_tls": "on",
-        "ca_bundle": "",
         "connect_timeout": "2.0",
         "read_timeout": "4.0",
         "cache_seconds": "15",
@@ -218,6 +217,18 @@ def test_saving_without_typing_a_secret_keeps_it(admin_client, streams):
     admin_client.post(url, _integration_form(streams, password="a-new-password"))
     streams.refresh_from_db()
     assert streams.password == "a-new-password"
+
+    admin_client.post(
+        url,
+        _integration_form(
+            streams,
+            auth_type=Integration.Auth.NONE,
+            clear_password="on",
+            clear_token="on",
+        ),
+    )
+    streams.refresh_from_db()
+    assert streams.password == "" and streams.token == ""
 
 
 def test_someone_who_may_only_look_does_not_see_the_secrets(client, streams):
@@ -485,10 +496,12 @@ def test_game_colours_reach_the_list_without_a_style_attribute(admin_client, con
     assert '<svg class="signage-swatch"' in page and 'fill="#c9a227"' in page
 
 
-def test_the_api_docs_start_without_an_inline_script(admin_client, db):
-    page = admin_client.get("/api/docs/").content.decode()
-    assert "<script" in page
-    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", page)
+def test_the_api_schema_requires_staff_and_swagger_sidecar_is_removed(client, admin_client, db):
+    assert client.get("/api/schema/").status_code == 403
+    schema = admin_client.get("/api/schema/")
+    assert schema.status_code == 200
+    assert "openapi" in schema.content.decode()
+    assert admin_client.get("/api/docs/").status_code == 404
 
 
 def test_a_failed_publication_leaves_no_announcement_on_any_screen(
@@ -558,3 +571,57 @@ def test_admin_warns_about_undersized_bar_space(admin_client, db):
     )
     assert "announcement bar" in response.content.decode()
     assert DisplaySettings.get_solo().safe_height == 80
+
+
+def test_overview_supports_auto_phase_end_now_and_setup_alerts(admin_client, content):
+    event = Event.get_solo()
+    event.wifi_ssid = "CHANGE-ME"
+    event.save()
+    notice = Announcement.objects.create(
+        text_hu="Teszt", text_en="Test", starts_at=timezone.now() - timedelta(minutes=1)
+    )
+
+    page = admin_client.get("/admin/signage/overview/").content.decode()
+    assert "Wi-Fi SSID" in page
+    assert "Auto (follow clock)" in page
+    assert "End now" in page
+
+    response = admin_client.post(
+        reverse("admin:signage_event_set_phase", args=["auto"]),
+        {"next": "/admin/signage/overview/"},
+    )
+    assert response.status_code == 302 and response["Location"] == "/admin/signage/overview/"
+    assert Event.get_solo().phase_mode == Event.PhaseMode.AUTO
+
+    end_response = admin_client.post(
+        reverse("admin:signage_announcement_end_now", args=[notice.pk]),
+        {"next": "/admin/signage/overview/"},
+    )
+    assert end_response.status_code == 302
+    notice.refresh_from_db()
+    assert not notice.is_active()
+
+
+def test_announcement_template_supports_short_durations(admin_client, content):
+    template = _template("match_call")
+    before = timezone.now()
+    response = admin_client.post(
+        FROM_TEMPLATE,
+        {
+            "template": template.pk,
+            "duration_minutes": 5,
+            "publish": "1",
+            "ph_team_a": "A",
+            "ph_team_b": "B",
+            "ph_minutes": "5",
+        },
+    )
+    assert response.status_code == 302
+    announcement = Announcement.objects.get()
+    assert timedelta(minutes=4) < announcement.ends_at - before < timedelta(minutes=6)
+
+
+def test_slide_preview_links_lead_with_stacked_bilingual(admin_client, content):
+    page = admin_client.get("/admin/signage/slide/").content.decode()
+    assert "?preview=house_rules&amp;lang=both" in page
+    assert "?preview=house_rules&amp;lang=both&amp;bar=1" in page

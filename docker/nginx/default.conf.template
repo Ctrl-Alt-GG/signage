@@ -24,6 +24,13 @@ map "$signage_from_proxy:$http_x_forwarded_proto" $signage_forwarded_proto {
     "1:http"  http;
 }
 
+# Emit HSTS on static and SPA responses whenever TLS was terminated by the trusted proxy.
+# Plain HTTP LAN kiosks see an empty value, which nginx omits.
+map $signage_forwarded_proto $signage_hsts {
+    default "";
+    https   "max-age=31536000; includeSubDomains";
+}
+
 # The API is anonymous, and some of its answers are built from upstream systems. A screen
 # asks every few seconds; this leaves room for a wall of them behind one address and
 # stops a single client from doing more.
@@ -50,16 +57,18 @@ server {
 
     # Hashed build output: cache forever.
     location /assets/ {
-        add_header Cache-Control "public, max-age=31536000, immutable";
-        add_header X-Content-Type-Options "nosniff";
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Strict-Transport-Security $signage_hsts always;
+        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri =404;
     }
 
     # The static files of the Django admin, collected when this image was built.
     location /static/ {
         alias /usr/share/nginx/static/;
-        add_header Cache-Control "public, max-age=3600";
-        add_header X-Content-Type-Options "nosniff";
+        add_header Cache-Control "public, max-age=3600" always;
+        add_header Strict-Transport-Security $signage_hsts always;
+        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri =404;
     }
 
@@ -88,10 +97,11 @@ server {
     # It loads nothing from other origins, and the admin overview is the only page that
     # frames it.
     location / {
-        add_header Cache-Control "no-cache";
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
-        add_header Referrer-Policy "same-origin";
-        add_header X-Content-Type-Options "nosniff";
+        add_header Cache-Control "no-cache" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
+        add_header Referrer-Policy "same-origin" always;
+        add_header Strict-Transport-Security $signage_hsts always;
+        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri /index.html;
     }
 }

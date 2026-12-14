@@ -79,7 +79,9 @@ def build_schedule_view(event: Event, now: datetime, upcoming_count: int = 8) ->
 
     view.now = views(current_index)
     view.next = views(current_index + 1)
-    view.later = views(current_index + 2)
+    view.later = [
+        entry for index in range(current_index + 2, len(groups)) for entry in views(index)
+    ]
     start = max(current_index, 0)
     for index in range(start, len(groups)):
         view.upcoming.extend(views(index))

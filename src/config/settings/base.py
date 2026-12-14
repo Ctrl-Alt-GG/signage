@@ -1,5 +1,6 @@
 """Settings shared by every environment. Values come from the environment or `.env`."""
 
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,8 +30,8 @@ INSTALLED_APPS = [
     "solo",
     "rest_framework",
     "drf_spectacular",
-    "drf_spectacular_sidecar",
     "health_check",
+    "axes",
     "signage.apps.SignageConfig",
 ]
 
@@ -43,7 +44,23 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.csp.ContentSecurityPolicyMiddleware",
+    "axes.middleware.AxesMiddleware",
 ]
+
+AUTHENTICATION_BACKENDS = [
+    "axes.backends.AxesStandaloneBackend",
+    "django.contrib.auth.backends.ModelBackend",
+]
+
+# Application-level login lockout behind nginx's IP rate limit. Counting per username
+# stops credential stuffing across IPs without locking other organizers behind venue NAT.
+AXES_FAILURE_LIMIT = 5
+AXES_COOLOFF_TIME = timedelta(minutes=15)
+AXES_RESET_ON_SUCCESS = True
+AXES_ONLY_ADMIN_SITE = True
+AXES_ENABLE_ADMIN = False
+AXES_LOCKOUT_PARAMETERS = ["username", ["username", "ip_address"]]
+AXES_IPWARE_META_PRECEDENCE_ORDER = ["HTTP_X_FORWARDED_FOR", "REMOTE_ADDR"]
 
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
@@ -67,6 +84,8 @@ TEMPLATES = [
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'data' / 'db.sqlite3'}")
 }
+if DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3":
+    DATABASES["default"].setdefault("OPTIONS", {}).setdefault("timeout", 20)
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
@@ -137,15 +156,11 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
     "OAS_VERSION": "3.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
-    "SWAGGER_UI_DIST": "SIDECAR",
-    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
-    "REDOC_DIST": "SIDECAR",
     "COMPONENT_SPLIT_REQUEST": True,
 }
 
 SIGNAGE_CONTENT_DIR = BASE_DIR / "content"
 SIGNAGE_LAST_GOOD_SECONDS = env.int("SIGNAGE_LAST_GOOD_SECONDS", default=3600)
-SIGNAGE_LOCK_DIR = env("SIGNAGE_LOCK_DIR", default="/tmp/signage-refresh-locks")
 SIGNAGE_THUMBNAIL_CACHE_SECONDS = env.int("SIGNAGE_THUMBNAIL_CACHE_SECONDS", default=20)
 # The largest answers taken from an upstream system: a JSON document, and a thumbnail. A
 # larger one fails like an upstream that is down, and the last good answer stands in.
@@ -158,12 +173,17 @@ SIGNAGE_STREAMS_RETAIN_SECONDS = env.int("SIGNAGE_STREAMS_RETAIN_SECONDS", defau
 # Every screen polls its bundle. Building it once a second at most keeps a room full of
 # screens, or someone hammering the anonymous API, from costing more than one build.
 SIGNAGE_BUNDLE_CACHE_SECONDS = env.float("SIGNAGE_BUNDLE_CACHE_SECONDS", default=1.0)
+# How long a concurrent cold-start request waits for the first bundle build before
+# answering with local database content alone, so slow upstreams cannot starve gunicorn.
+SIGNAGE_BUNDLE_COLD_WAIT_SECONDS = env.float("SIGNAGE_BUNDLE_COLD_WAIT_SECONDS", default=2.0)
 # How long one bundle may spend asking upstream systems before the rest get their last good
 # answer. With the longest a single system may take (models.MAX_UPSTREAM_SECONDS) it stays
 # within gunicorn's timeout, so a screen gets an answer instead of an error.
 SIGNAGE_BUNDLE_UPSTREAM_SECONDS = env.float("SIGNAGE_BUNDLE_UPSTREAM_SECONDS", default=15.0)
 # The largest YAML file the admin import reads.
 SIGNAGE_IMPORT_MAX_BYTES = env.int("SIGNAGE_IMPORT_MAX_BYTES", default=1_000_000)
+# The largest uploaded background SVG the admin accepts.
+SIGNAGE_BACKGROUND_MAX_BYTES = env.int("SIGNAGE_BACKGROUND_MAX_BYTES", default=2_000_000)
 
 LOGGING = {
     "version": 1,

@@ -10,7 +10,9 @@ from typing import ClassVar
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.views.main import ChangeList
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import F
 from django.db.models.functions import ExtractHour, ExtractMinute
 from django.forms.models import BaseInlineFormSet
@@ -24,7 +26,7 @@ from solo.admin import SingletonModelAdmin
 
 from signage.admin_announcements import PublishAnnouncementMixin, bar_note
 from signage.admin_import import YamlImportMixin
-from signage.concurrency import ConcurrentEditMixin
+from signage.concurrency import ConcurrentEditMixin, locked
 from signage.content import lint
 from signage.content import loader as content_loader
 from signage.integrations.registry import CLIENTS
@@ -182,13 +184,25 @@ class EventAdmin(ConcurrentEditMixin, YamlImportMixin, SingletonModelAdmin):
     def set_phase_view(self, request, key: str):
         if not self.has_change_permission(request):
             raise PermissionDenied
-        phase = Phase.objects.filter(key=key).first()
-        if request.method == "POST" and phase:
-            event = Event.get_solo()
-            event.phase_mode = Event.PhaseMode.MANUAL
-            event.current_phase = phase
-            event.save(update_fields=["phase_mode", "current_phase"])
-            messages.success(request, _("Phase set to %(key)s") % {"key": key})
+        if request.method == "POST":
+            if key == "auto":
+                with transaction.atomic():
+                    event = locked(Event.objects.filter(pk=Event.get_solo().pk))
+                    assert event is not None
+                    event.phase_mode = Event.PhaseMode.AUTO
+                    event.save(update_fields=["phase_mode", "version"])
+                messages.success(request, _("Phase mode set to automatic (from the clock)."))
+            elif phase := Phase.objects.filter(key=key).first():
+                with transaction.atomic():
+                    event = locked(Event.objects.filter(pk=Event.get_solo().pk))
+                    assert event is not None
+                    event.phase_mode = Event.PhaseMode.MANUAL
+                    event.current_phase = phase
+                    event.save(update_fields=["phase_mode", "current_phase", "version"])
+                messages.success(request, _("Phase set to %(key)s") % {"key": key})
+        next_url = request.POST.get("next", "")
+        if next_url.startswith("/admin/"):
+            return redirect(next_url)
         return redirect("admin:signage_event_change")
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
@@ -443,6 +457,9 @@ class SlideAdmin(AdminOwnedMixin, YamlImportMixin, admin.ModelAdmin):
         (_("Advanced"), {"classes": ("collapse",), "fields": ("labels", "notes")}),
     )
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).prefetch_related("phases")
+
     def get_readonly_fields(self, request, obj=None):
         return ("key", "origin") if obj else ("origin",)
 
@@ -456,8 +473,14 @@ class SlideAdmin(AdminOwnedMixin, YamlImportMixin, admin.ModelAdmin):
     @admin.display(description=_("Preview"))
     def preview_links(self, obj):
         return format_html(
-            '<a href="{}?preview={}&lang=hu" target="_blank">HU</a> | '
-            '<a href="{}?preview={}&lang=en" target="_blank">EN</a>',
+            '<a href="{}?preview={}&amp;lang=both" target="_blank">Stacked</a> | '
+            '<a href="{}?preview={}&amp;lang=both&amp;bar=1" target="_blank">+ Bar</a> | '
+            '<a href="{}?preview={}&amp;lang=hu" target="_blank">HU</a> | '
+            '<a href="{}?preview={}&amp;lang=en" target="_blank">EN</a>',
+            obj.preview_url,
+            obj.key,
+            obj.preview_url,
+            obj.key,
             obj.preview_url,
             obj.key,
             obj.preview_url,
@@ -481,11 +504,11 @@ class SlideAdmin(AdminOwnedMixin, YamlImportMixin, admin.ModelAdmin):
     # so the slide becomes theirs and a later import does not turn it back.
     @admin.action(description=_("Enable selected slides"), permissions=["change"])
     def enable_slides(self, request, queryset):
-        queryset.update(enabled=True, origin=Origin.ADMIN)
+        queryset.update(enabled=True, origin=Origin.ADMIN, version=F("version") + 1)
 
     @admin.action(description=_("Disable selected slides"), permissions=["change"])
     def disable_slides(self, request, queryset):
-        queryset.update(enabled=False, origin=Origin.ADMIN)
+        queryset.update(enabled=False, origin=Origin.ADMIN, version=F("version") + 1)
 
 
 @admin.register(Screen)
@@ -532,7 +555,16 @@ class RemovedSeedAdmin(admin.ModelAdmin):
 
 @admin.register(Announcement)
 class AnnouncementAdmin(PublishAnnouncementMixin, admin.ModelAdmin):
-    list_display = ("text_hu", "level", "takeover", "active_now", "starts_at", "ends_at", "enabled")
+    list_display = (
+        "text_hu",
+        "level",
+        "takeover",
+        "active_now",
+        "starts_at",
+        "ends_at",
+        "enabled",
+        "end_action",
+    )
     list_filter = ("level", "takeover", "enabled")
     filter_horizontal = ("screens",)
     actions = ("end_now",)
@@ -542,9 +574,49 @@ class AnnouncementAdmin(PublishAnnouncementMixin, admin.ModelAdmin):
         (_("Window"), {"fields": (("starts_at", "ends_at"), "screens", "template")}),
     )
 
+    def get_urls(self):
+        custom = [
+            path(
+                "<int:pk>/end-now/",
+                self.admin_site.admin_view(self.end_one_view),
+                name="signage_announcement_end_now",
+            ),
+        ]
+        return [*custom, *super().get_urls()]
+
+    def end_one_view(self, request, pk: int):
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        if request.method == "POST":
+            announcement = Announcement.objects.filter(pk=pk).first()
+            if announcement is not None:
+                now = timezone.now()
+                if announcement.starts_at < now:
+                    announcement.ends_at = now
+                    announcement.save(update_fields=["ends_at", "updated_at"])
+                else:
+                    announcement.enabled = False
+                    announcement.save(update_fields=["enabled", "updated_at"])
+                messages.success(request, _("Announcement ended."))
+        next_url = request.POST.get("next", "")
+        if next_url.startswith("/admin/"):
+            return redirect(next_url)
+        return redirect("admin:signage_announcement_changelist")
+
     @admin.display(boolean=True, description=_("Active"))
     def active_now(self, obj):
         return obj.is_active()
+
+    @admin.display(description=_("Control"))
+    def end_action(self, obj):
+        if not obj.is_active():
+            return "-"
+        return format_html(
+            '<button type="submit" class="button signage-inline-btn" formmethod="post" '
+            'formnovalidate formaction="{}">{}</button>',
+            reverse("admin:signage_announcement_end_now", args=[obj.pk]),
+            _("End now"),
+        )
 
     @admin.action(description=_("End now"), permissions=["change"])
     def end_now(self, request, queryset):
@@ -571,7 +643,6 @@ INTEGRATION_FIELDS = (
     "token",
     "header_name",
     "verify_tls",
-    "ca_bundle",
     "connect_timeout",
     "read_timeout",
     "cache_seconds",
@@ -592,6 +663,9 @@ class SecretInput(forms.PasswordInput):
 
 
 class IntegrationForm(forms.ModelForm):
+    clear_password = forms.BooleanField(required=False, label=_("Clear stored password"))
+    clear_token = forms.BooleanField(required=False, label=_("Clear stored token"))
+
     class Meta:
         model = Integration
         fields = INTEGRATION_FIELDS
@@ -612,8 +686,10 @@ class IntegrationForm(forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
         for name in SECRET_FIELDS:
+            if cleaned.get(f"clear_{name}"):
+                cleaned[name] = ""
             # Empty means "as it was", so that saving another field keeps the secret.
-            if name in cleaned and not cleaned[name]:
+            elif name in cleaned and not cleaned[name]:
                 cleaned[name] = getattr(self.instance, name)
         return cleaned
 
@@ -639,13 +715,19 @@ class IntegrationAdmin(ConcurrentEditMixin, admin.ModelAdmin):
         (None, {"fields": ("kind", "enabled", "base_url")}),
         (
             _("Authentication"),
-            {"fields": ("auth_type", ("username", "password"), ("token", "header_name"))},
+            {
+                "fields": (
+                    "auth_type",
+                    ("username", "password", "clear_password"),
+                    ("token", "clear_token", "header_name"),
+                )
+            },
         ),
         (
             _("Connection"),
             {
                 "fields": (
-                    ("verify_tls", "ca_bundle"),
+                    "verify_tls",
                     ("connect_timeout", "read_timeout"),
                     "cache_seconds",
                 )
@@ -661,12 +743,16 @@ class IntegrationAdmin(ConcurrentEditMixin, admin.ModelAdmin):
         # Someone who may only look sees every field as text. Not the secrets: for those
         # they see whether one is set.
         states = {"password": "password_state", "token": "token_state"}
+        hidden = {"clear_password", "clear_token"}
 
         def without_secrets(fields):
-            return tuple(
-                without_secrets(field) if isinstance(field, tuple) else states.get(field, field)
-                for field in fields
-            )
+            result = []
+            for field in fields:
+                if isinstance(field, tuple):
+                    result.append(without_secrets(field))
+                elif field not in hidden:
+                    result.append(states.get(field, field))
+            return tuple(result)
 
         return tuple(
             (name, {**options, "fields": without_secrets(options["fields"])})
@@ -683,6 +769,41 @@ class IntegrationAdmin(ConcurrentEditMixin, admin.ModelAdmin):
     @admin.display(description=_("Token"))
     def token_state(self, obj):
         return _("set") if obj.token else _("not set")
+
+    def get_urls(self):
+        custom = [
+            path(
+                "<int:pk>/refresh/",
+                self.admin_site.admin_view(self.refresh_view),
+                name="signage_integration_refresh",
+            ),
+        ]
+        return [*custom, *super().get_urls()]
+
+    def refresh_view(self, request, pk: int):
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        if request.method == "POST":
+            row = Integration.objects.filter(pk=pk).first()
+            if row is not None:
+                client = CLIENTS[row.kind](row)
+                cache.delete(client.cache_key)
+                cache.delete(f"{client.cache_key}:failed")
+                result = client.fetch()
+                if result.ok and not result.stale:
+                    messages.success(
+                        request, _("Refreshed %(kind)s.") % {"kind": row.get_kind_display()}
+                    )
+                else:
+                    messages.warning(
+                        request,
+                        _("%(kind)s refresh returned: %(error)s")
+                        % {"kind": row.get_kind_display(), "error": result.error or _("stale")},
+                    )
+        next_url = request.POST.get("next", "")
+        if next_url.startswith("/admin/"):
+            return redirect(next_url)
+        return redirect("admin:signage_overview")
 
     def has_add_permission(self, request):
         # One row per kind. A missing one may be added again by whoever may add rows.
@@ -708,9 +829,14 @@ class IntegrationAdmin(ConcurrentEditMixin, admin.ModelAdmin):
 
 
 def overview(request):
+    user = request.user
     context = {
         **admin.site.each_context(request),
         "title": _("Signage overview"),
+        "can_change_event": user.has_perm("signage.change_event"),
+        "can_add_announcement": user.has_perm("signage.add_announcement"),
+        "can_change_announcement": user.has_perm("signage.change_announcement"),
+        "can_change_integration": user.has_perm("signage.change_integration"),
         **overview_data(timezone.now()),
     }
     return render(request, "admin/signage/overview.html", context)

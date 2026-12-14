@@ -1,17 +1,21 @@
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *  # noqa: F403
-from .base import env
+from .base import BASE_DIR, env
 
 DEBUG = False
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS")
 
+# DiskCache stores entries in SQLite on the persistent cache volume so atomic cache.add()
+# works across gunicorn workers and last-good upstream snapshots survive restarts.
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-        "LOCATION": env("CACHE_DIR", default="/tmp/signage-cache"),
-        "OPTIONS": {"MAX_ENTRIES": 2000},
+        "BACKEND": "diskcache.DjangoCache",
+        "LOCATION": env("CACHE_DIR", default=str(BASE_DIR / "data" / "cache")),
+        "SHARDS": 4,
+        "DATABASE_TIMEOUT": 0.25,
+        "OPTIONS": {"size_limit": 256 * 1024 * 1024},
     }
 }
 
@@ -38,9 +42,10 @@ CSRF_COOKIE_SECURE = not INSECURE_LOCAL
 # that isn't below the admin's (see the README).
 SECURE_HSTS_SECONDS = env.int("DJANGO_SECURE_HSTS_SECONDS", default=31_536_000)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-SECURE_HSTS_PRELOAD = True
+# Preload lists only accept apex domains; signage runs on a dedicated subdomain.
+SECURE_HSTS_PRELOAD = False
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 # The overview in the admin shows every screen in a frame.
 X_FRAME_OPTIONS = "SAMEORIGIN"
-SILENCED_SYSTEM_CHECKS = ["security.W019"]
+SILENCED_SYSTEM_CHECKS = ["security.W019", "security.W021"]

@@ -12,6 +12,8 @@ replaces them at once, also when it has no live channel.
 from __future__ import annotations
 
 import math
+import posixpath
+import re
 from datetime import datetime
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit
@@ -23,6 +25,10 @@ from signage.models import Integration
 
 MAX_REDIRECTS = 3
 SOURCE_STATES = ("fresh", "stale", "unavailable")
+# Stream IDs are placed into Django's <str:stream_id> URL reverse; reject slashes,
+# control characters, or empty strings so a malformed upstream record never triggers 500.
+STREAM_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+FORBIDDEN_THUMBNAIL_PREFIXES = ("/admin/", "/api/")
 
 
 class Channel(TypedDict):
@@ -65,9 +71,12 @@ def parse_streams(payload: dict[str, Any]) -> StreamsData:
         # A channel whose status can't be confirmed is not shown as live.
         if not isinstance(raw, dict) or raw.get("status") != "live":
             continue
+        raw_id = raw.get("id")
+        if not isinstance(raw_id, str) or not STREAM_ID_RE.fullmatch(raw_id):
+            continue
         live.append(
             {
-                "id": str(raw.get("id")),
+                "id": raw_id,
                 "name": str(raw.get("effective_name") or raw.get("display_name") or "?"),
                 "audio_only": bool(raw.get("audio_only")),
                 "thumbnail_url": str(raw.get("thumbnail_url") or ""),
@@ -118,23 +127,33 @@ class StreamsClient(IntegrationClient[StreamsData]):
         return None
 
     def thumbnail_target(self, url: str) -> str:
-        """Where a thumbnail is fetched from: its path, on the address Streams was configured
-        with. Streams names its public address in the URLs it hands out, which need not be
-        the one this server reaches it by. Only the path is taken from the answer, so the
-        credentials this client carries never go anywhere else."""
+        """Where a thumbnail is fetched from: its normalized path on the address Streams was
+        configured with. Path traversal and admin/API paths are rejected, and thumbnail fetches
+        never carry upstream credentials."""
         assert self.config is not None
         base, wanted = urlsplit(self.config.base_url), urlsplit(url)
         if wanted.scheme not in ("", "http", "https") or not wanted.path.startswith("/"):
             raise ValueError(f"not a thumbnail address: {url}")
+        segments = wanted.path.split("/")
+        if ".." in segments or "\\" in wanted.path:
+            raise ValueError(f"not a thumbnail address: {url}")
+        normalized = posixpath.normpath(wanted.path)
+        if wanted.path.endswith("/") and not normalized.endswith("/"):
+            normalized += "/"
+        if any(
+            normalized == prefix.rstrip("/") or normalized.startswith(prefix)
+            for prefix in FORBIDDEN_THUMBNAIL_PREFIXES
+        ):
+            raise ValueError(f"not a thumbnail address: {url}")
         query = f"?{wanted.query}" if wanted.query else ""
-        return f"{base.scheme}://{base.netloc}{wanted.path}{query}"
+        return f"{base.scheme}://{base.netloc}{normalized}{query}"
 
     def fetch_bytes(self, url: str, budget: Budget | None = None) -> tuple[bytes, str]:
-        """Fetch a thumbnail, following redirects only as far as they stay with Streams. All
-        the requests share one operation's time."""
+        """Fetch a public thumbnail without forwarding upstream auth headers, following
+        redirects only as far as they stay on Streams within one operation's time."""
         budget = budget or self.budget()
         target = self.thumbnail_target(url)
-        with self.client() as client:
+        with self.client(authenticated=False) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 answer, body = self.receive(
                     client,

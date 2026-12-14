@@ -36,6 +36,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:uid=10001,gid=10001,mode=1777
+    volumes:
+      - cache:/app/data/cache
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -58,10 +60,11 @@ services:
     tmpfs:
       - /tmp:uid=10001,gid=10001,mode=1777
     volumes:
-      # The uploaded background. A named volume: Docker creates it owned by the container
-      # user, while a bind mount to a missing host directory would be root-owned and
-      # unwritable for the backend.
+      # The uploaded background and persistent cache. Named volumes: Docker creates them
+      # owned by the container user, while a bind mount to a missing host directory would
+      # be root-owned and unwritable for the backend.
       - media:/app/data/media
+      - cache:/app/data/cache
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -106,3 +109,4 @@ services:
 
 volumes:
   media:
+  cache:

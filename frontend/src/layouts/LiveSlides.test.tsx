@@ -114,4 +114,17 @@ describe("long live lists", () => {
     expect(screen.getByText("Slot 6")).toBeInTheDocument();
     expect(screen.queryByText("Slot 7")).not.toBeInTheDocument();
   });
+
+  it("renders server info and live match scores", () => {
+    const liveServers = {
+      servers: [{ ...server(1), info: "de_mirage", online_players: 10, max_players: 12 }],
+      stale: false,
+    };
+    render(<ServersSlide pass={makePass("servers", { source: "live:projectile", layout: "servers", live: liveServers })} />);
+    expect(screen.getByText("de_mirage")).toBeInTheDocument();
+
+    const liveMatches = { live: [match(7, "live")], upcoming: [], results: [], stale: false };
+    render(<TournamentSlide pass={makePass("tournament", { source: "live:bracket", layout: "tournament", live: liveMatches })} />);
+    expect(screen.getByText("7 : 0")).toBeInTheDocument();
+  });
 });

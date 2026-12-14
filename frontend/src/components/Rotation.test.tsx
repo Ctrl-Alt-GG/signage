@@ -161,7 +161,8 @@ describe("Rotation", () => {
     const currentPage = () => (onPassChange.mock.lastCall?.[0] as Pass).key;
     await wait(0);
     expect(currentPage()).toBe("tournament_live:hu:page-1");
-    expect(screen.getAllByLabelText("Élő meccsek oldala")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Élő meccsek oldala")).toHaveLength(1);
+    expect(screen.getByText("1-2 / 4")).toBeInTheDocument();
     await wait(3000);
     view.rerender(rotation(pages(), onPassChange));
     await wait(2000);
@@ -207,11 +208,14 @@ describe("Rotation", () => {
     await wait(0);
 
     expect(screen.getByRole("heading", { name: "Cím a" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Cím c" })).toBeInTheDocument();
+    // Inactive passes stay unmounted so hidden stream thumbnails do not poll in the background.
+    expect(screen.queryByRole("heading", { name: "Cím c" })).toBeNull();
+    await wait(5000);
+    // Advancing to the broken pass catches the error and skips straight to the next valid pass.
     expect(document.querySelector('[data-slide="servers"]')).toBeNull();
     expect(errors).toHaveBeenCalled();
-    await wait(5000);
     expect(showing(onPassChange)).toBe("c");
+    expect(screen.getByRole("heading", { name: "Cím c" })).toBeInTheDocument();
 
     // The same answer again does not bring it back. A new one is another try.
     view.rerender(rotation([makePass("a"), broken, makePass("c")], onPassChange));
@@ -221,8 +225,37 @@ describe("Rotation", () => {
       source: "live:projectile", layout: "servers", live: { servers: [], stale: false },
     });
     view.rerender(rotation([makePass("a"), mended, makePass("c")], onPassChange));
-    await wait(0);
+    await wait(5000);
+    expect(showing(onPassChange)).toBe("a");
+    await wait(5000);
+    expect(showing(onPassChange)).toBe("servers");
     expect(document.querySelector('[data-slide="servers"]')).not.toBeNull();
+  });
+
+  it("unmounts inactive passes so hidden stream thumbnails are not mounted", async () => {
+    const onPassChange = vi.fn();
+    const streamPass = makePass("streams_live", {
+      source: "live:streams",
+      layout: "streams",
+      live: {
+        live: [
+          {
+            id: "s1",
+            name: "Main",
+            audio_only: false,
+            thumbnail_url: "/api/v1/display/thumbnails/s1/?v=1",
+            watch_url: "",
+          },
+        ],
+        source_status: "fresh",
+        stale: false,
+      },
+    });
+    render(rotation([makePass("a"), streamPass], onPassChange));
+    await wait(0);
+    expect(document.querySelector("img")).toBeNull();
+    await wait(5000);
+    expect(document.querySelector("img")).not.toBeNull();
   });
 
   it("shows the empty state when no pass is left", async () => {

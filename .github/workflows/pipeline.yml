@@ -127,6 +127,7 @@ jobs:
           uv run playwright install --with-deps chromium
           DATABASE_URL=sqlite:////tmp/signage-screenshots.sqlite3 uv run python manage.py migrate --noinput
           DATABASE_URL=sqlite:////tmp/signage-screenshots.sqlite3 uv run python manage.py loadcontent
+          DATABASE_URL=sqlite:////tmp/signage-screenshots.sqlite3 DJANGO_SUPERUSER_PASSWORD=only-for-screenshots uv run python manage.py createsuperuser --noinput --username screenshots --email screenshots@example.invalid
           DATABASE_URL=sqlite:////tmp/signage-screenshots.sqlite3 uv run python manage.py shell -c 'from signage.models import Event; event = Event.get_solo(); event.wifi_ssid = "CtrlAltGG"; event.wifi_password = "only-for-screenshots"; event.assembly_point_hu = "Az épület előtt"; event.assembly_point_en = "In front of the building"; event.save()'
           DATABASE_URL=sqlite:////tmp/signage-screenshots.sqlite3 uv run python manage.py runserver 127.0.0.1:8000 --noreload > /tmp/signage-backend.log 2>&1 &
           backend_pid=$!
@@ -139,7 +140,7 @@ jobs:
             fi
             sleep 1
           done
-          uv run python scripts/screenshots.py --base-url http://127.0.0.1:4173
+          uv run python scripts/screenshots.py --base-url http://127.0.0.1:4173 --username screenshots --password only-for-screenshots
 
   smoke:
     name: Images served together

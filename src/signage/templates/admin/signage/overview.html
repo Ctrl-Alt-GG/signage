@@ -2,13 +2,90 @@
 {% load i18n %}
 {% block content %}
 <div id="content-main">
-  <div class="module">
-    <h2>{% translate "Phase" %}</h2>
+  {% if setup_alerts %}
+  <div class="module signage-alert-banner">
+    <h2>{% translate "Setup needed before doors open" %}</h2>
     <p>
-      {% if phase %}<strong>{{ phase.key }}</strong> ({{ phase.name_hu }} / {{ phase.name_en }}){% else %}-{% endif %},
-      {% translate "mode" %}: {{ event.get_phase_mode_display }}.
-      <a href="{% url 'admin:signage_event_change' %}">{% translate "Change" %}</a>
+      {% translate "These event fields still contain CHANGE-ME:" %}
+      <strong>{{ setup_alerts|join:", " }}</strong>.
+      <a href="{% url 'admin:signage_event_change' %}">{% translate "Open Event settings" %}</a>
     </p>
+  </div>
+  {% endif %}
+
+  <div class="module">
+    <h2>{% translate "Phase control" %}</h2>
+    <div class="signage-panel-body">
+      <p>
+        {% translate "Current phase:" %}
+        {% if phase %}<strong>{{ phase.key }}</strong> ({{ phase.name_hu }} / {{ phase.name_en }}){% else %}-{% endif %},
+        {% translate "mode" %}: <strong>{{ event.get_phase_mode_display }}</strong>.
+        <a href="{% url 'admin:signage_event_change' %}">{% translate "Event settings" %}</a>
+      </p>
+      {% if can_change_event and phases %}
+      <div class="signage-phase-buttons">
+        {% for item in phases %}
+        <form method="post" action="{% url 'admin:signage_event_set_phase' item.key %}" class="signage-inline-form">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{% url 'admin:signage_overview' %}">
+          <button type="submit" class="button{% if event.phase_mode == 'manual' and phase and phase.pk == item.pk %} default signage-phase-active{% endif %}">
+            {{ item.key }}: {{ item.name_hu }}
+          </button>
+        </form>
+        {% endfor %}
+        <form method="post" action="{% url 'admin:signage_event_set_phase' 'auto' %}" class="signage-inline-form">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{% url 'admin:signage_overview' %}">
+          <button type="submit" class="button{% if event.phase_mode == 'auto' %} default signage-phase-active{% endif %}">
+            {% translate "Auto (follow clock)" %}
+          </button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="module">
+    <div class="signage-module-header">
+      <h2>{% translate "Active announcements" %}</h2>
+      {% if can_add_announcement %}
+      <a href="{% url 'admin:signage_announcement_from_template' %}" class="button default">
+        {% translate "Quick announcement from template" %}
+      </a>
+      {% endif %}
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>{% translate "Level" %}</th>
+          <th>{% translate "Mode" %}</th>
+          <th>{% translate "Text" %}</th>
+          <th>{% translate "Ends" %}</th>
+          {% if can_change_announcement %}<th>{% translate "Control" %}</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+      {% for item in active_announcements %}
+        <tr>
+          <td><span class="signage-badge signage-badge-{{ item.level }}">{{ item.get_level_display }}</span></td>
+          <td>{% if item.takeover %}{% translate "Takeover" %}{% else %}{% translate "Bar" %}{% endif %}</td>
+          <td>{{ item.text_hu }}<br><span class="help">{{ item.text_en }}</span></td>
+          <td>{{ item.ends_at|default:_("Until ended") }}</td>
+          {% if can_change_announcement %}
+          <td>
+            <form method="post" action="{% url 'admin:signage_announcement_end_now' item.pk %}" class="signage-inline-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{% url 'admin:signage_overview' %}">
+              <button type="submit" class="button signage-inline-btn">{% translate "End now" %}</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+      {% empty %}
+        <tr><td colspan="{% if can_change_announcement %}5{% else %}4{% endif %}">{% translate "No active announcements." %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
 
   <div class="module">
@@ -24,7 +101,14 @@
           <td>{% for announcement in row.announcements %}<div>{{ announcement.level }}{% if announcement.takeover %}, {% translate "takeover" %}{% endif %}: {{ announcement.text.hu }}</div>{% empty %}-{% endfor %}</td>
           <td>{% for w in row.warnings %}<div>{{ w }}</div>{% empty %}-{% endfor %}</td>
         </tr>
-        <tr><td colspan="5"><iframe src="{{ row.url }}" title="{{ row.screen.name }}" width="640" height="360" class="signage-screen-preview" loading="lazy"></iframe></td></tr>
+        <tr>
+          <td colspan="5">
+            <details{% if forloop.first %} open{% endif %}>
+              <summary>{% translate "Live preview" %}: {{ row.screen.name }}</summary>
+              <iframe src="{{ row.url }}" title="{{ row.screen.name }}" width="640" height="360" class="signage-screen-preview" loading="lazy"></iframe>
+            </details>
+          </td>
+        </tr>
       {% endfor %}
       </tbody>
     </table>
@@ -33,14 +117,42 @@
   <div class="module">
     <h2>{% translate "Integrations" %}</h2>
     <table>
-      <thead><tr><th>{% translate "System" %}</th><th>{% translate "In use" %}</th><th>{% translate "Base URL" %}</th><th>{% translate "Fresh" %}</th><th>{% translate "Last fetch" %}</th><th>{% translate "Problem" %}</th></tr></thead>
+      <thead>
+        <tr>
+          <th>{% translate "System" %}</th>
+          <th>{% translate "In use" %}</th>
+          <th>{% translate "Base URL" %}</th>
+          <th>{% translate "Fresh" %}</th>
+          <th>{% translate "Last fetch" %}</th>
+          <th>{% translate "Problem" %}</th>
+          {% if can_change_integration %}<th>{% translate "Control" %}</th>{% endif %}
+        </tr>
+      </thead>
       <tbody>
       {% for row in integrations %}
-        <tr><td>{{ row.kind }}</td><td>{{ row.enabled|yesno }}</td><td>{{ row.base_url|default:"-" }}</td><td>{{ row.fresh|yesno }}</td><td>{{ row.last_fetch|default:"-" }}</td><td>{{ row.error|default:"-" }}</td></tr>
+        <tr>
+          <td>{{ row.kind }}</td>
+          <td>{{ row.enabled|yesno }}</td>
+          <td>{{ row.base_url|default:"-" }}</td>
+          <td>{{ row.fresh|yesno }}</td>
+          <td>{{ row.last_fetch|default:"-" }}</td>
+          <td>{{ row.error|default:"-" }}</td>
+          {% if can_change_integration %}
+          <td>
+            {% if row.enabled %}
+            <form method="post" action="{% url 'admin:signage_integration_refresh' row.row.pk %}" class="signage-inline-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{% url 'admin:signage_overview' %}">
+              <button type="submit" class="button signage-inline-btn">{% translate "Refresh now" %}</button>
+            </form>
+            {% else %}-{% endif %}
+          </td>
+          {% endif %}
+        </tr>
       {% endfor %}
       </tbody>
     </table>
-    <p><a href="{% url 'admin:signage_integration_changelist' %}">{% translate "Configure integrations" %}</a></p>
+    <p class="signage-panel-body"><a href="{% url 'admin:signage_integration_changelist' %}">{% translate "Configure integrations" %}</a></p>
   </div>
 </div>
 {% endblock %}

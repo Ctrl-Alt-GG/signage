@@ -20,8 +20,12 @@
         {{ phase.key }}: {{ phase.name_hu }} / {{ phase.name_en }}
       </button>
       {% endfor %}
+      <button type="submit" class="button" formmethod="post" formnovalidate
+              formaction="{% url 'admin:signage_event_set_phase' 'auto' %}">
+        {% translate "Auto (follow clock)" %}
+      </button>
     </div>
-    <p class="help">{% translate "Each button switches to manual mode with that phase, at once. It does not save anything else on this page: save your other changes first, or they are lost. Pick auto mode above to follow the clock again." %}</p>
+    <p class="help">{% translate "Each button updates the active phase immediately without saving other edits on this page. Save your other changes first, or switch phases from the Overview dashboard." %}</p>
   </fieldset>
   {% endif %}
 {% endblock %}

@@ -4,14 +4,21 @@ edited through the Django admin; `manage.py loadcontent` only seeds it from cont
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import re
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from concurrency.fields import AutoIncVersionField
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as DefusedET
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -53,6 +60,15 @@ def unknown_placeholder_message(names: list[str]) -> str:
 class TimeStamped(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class Versioned(models.Model):
+    """Optimistic concurrency revision incremented automatically by django-concurrency."""
+
+    version = AutoIncVersionField()
 
     class Meta:
         abstract = True
@@ -122,7 +138,7 @@ class RemovedSeed(models.Model):
         return set(cls.objects.filter(model=model._meta.model_name).values_list("key", flat=True))
 
 
-class Phase(TimeStamped, SeedOwned, Bilingual):
+class Phase(TimeStamped, Versioned, SeedOwned, Bilingual):
     key = models.SlugField(unique=True)
     name_hu = models.CharField(max_length=60)
     name_en = models.CharField(max_length=60)
@@ -150,7 +166,7 @@ class Phase(TimeStamped, SeedOwned, Bilingual):
         return local.replace(tzinfo=tz)
 
 
-class Event(SingletonModel, Bilingual):
+class Event(Versioned, SingletonModel, Bilingual):
     class PhaseMode(models.TextChoices):
         MANUAL = "manual", _("Manual")
         AUTO = "auto", _("From the clock")
@@ -246,14 +262,53 @@ class Event(SingletonModel, Bilingual):
         }
 
 
+FORBIDDEN_SVG_TAGS = frozenset({"script", "foreignobject", "iframe", "object", "embed", "applet"})
+EXTERNAL_URL_ATTRS = frozenset({"href", "src", "action", "formaction", "poster", "data"})
+CSS_EXTERNAL_URL_RE = re.compile(r"url\s*\(\s*['\"]?\s*(?:https?:|//|javascript:|vbscript:)", re.I)
+
+
+def _local_name(name: str) -> str:
+    return name.rsplit("}", 1)[-1].lower()
+
+
 def _validate_svg(upload) -> None:
     name = getattr(upload, "name", "") or ""
     if not name.lower().endswith(".svg"):
         raise ValidationError(_("The background must be an SVG file."))
-    head = upload.read(2048)
+    limit = getattr(settings, "SIGNAGE_BACKGROUND_MAX_BYTES", 2_000_000)
+    raw = upload.read(limit + 1)
     upload.seek(0)
-    if b"<svg" not in head:
+    if len(raw) > limit:
+        raise ValidationError(
+            _("The background SVG must be at most %(mb)s MB.") % {"mb": round(limit / 1_000_000, 1)}
+        )
+    try:
+        root = DefusedET.fromstring(
+            raw, forbid_dtd=True, forbid_entities=True, forbid_external=True
+        )
+    except (DefusedXmlException, ET.ParseError, UnicodeDecodeError, ValueError) as error:
+        raise ValidationError(_("The file is not a valid, safe SVG document.")) from error
+    if _local_name(root.tag) != "svg":
         raise ValidationError(_("The file does not look like an SVG document."))
+    for element in root.iter():
+        if _local_name(element.tag) in FORBIDDEN_SVG_TAGS:
+            raise ValidationError(
+                _("The background SVG may not contain <%(tag)s> elements.")
+                % {"tag": _local_name(element.tag)}
+            )
+        for attr, value in element.attrib.items():
+            local_attr = _local_name(attr)
+            if local_attr.startswith("on"):
+                raise ValidationError(_("The background SVG may not contain event handlers."))
+            lowered = value.strip().lower()
+            if any(bad in lowered for bad in ("javascript:", "vbscript:", "data:text/html")):
+                raise ValidationError(_("The background SVG contains an active URL."))
+            if local_attr in EXTERNAL_URL_ATTRS and lowered.startswith(
+                ("http://", "https://", "//")
+            ):
+                raise ValidationError(_("The background SVG may not load external resources."))
+            if CSS_EXTERNAL_URL_RE.search(value):
+                raise ValidationError(_("The background SVG may not load external resources."))
 
 
 # The display scales the stage to the screen, so a stage or safe area without a size would
@@ -267,7 +322,7 @@ class DisplaySettings(SingletonModel):
         upload_to="background/",
         blank=True,
         validators=[_validate_svg],
-        help_text=_("1920x1080 SVG. Leave empty to use the bundled artwork."),
+        help_text=_("1920x1080 SVG (at most 2 MB). Leave empty to use the bundled artwork."),
     )
     default_screen_slug = models.SlugField(default="main")
     stage_width = models.PositiveSmallIntegerField(default=1920, validators=[MIN_STAGE_SIDE])
@@ -307,14 +362,35 @@ class DisplaySettings(SingletonModel):
         if self.safe_y + self.safe_height > self.stage_height:
             raise ValidationError({"safe_height": _("The safe area is taller than the stage.")})
 
+    def save(self, *args, **kwargs):
+        old_name = ""
+        if self.pk:
+            old_name = (
+                DisplaySettings.objects.filter(pk=self.pk)
+                .values_list("background", flat=True)
+                .first()
+                or ""
+            )
+        super().save(*args, **kwargs)
+        new_name = self.background.name if self.background else ""
+        if old_name and old_name != new_name:
+            storage = self.background.storage
+            transaction.on_commit(lambda: storage.delete(old_name))
+
     @property
     def background_version(self) -> str:
-        """Changes whenever another background is uploaded, so that screens which already
-        show one fetch the new file."""
-        return self.background.name.rsplit("/", 1)[-1] if self.background else "bundled"
+        """Content hash of the active background artwork so screens refetch on any replacement."""
+        if not self.background:
+            return "bundled"
+        try:
+            with self.background.storage.open(self.background.name, "rb") as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()[:16]
+        except OSError:
+            return "bundled"
+        return digest
 
 
-class Game(TimeStamped, SeedOwned):
+class Game(TimeStamped, Versioned, SeedOwned):
     seed_key_field = "slug"
 
     slug = models.SlugField(unique=True)
@@ -342,7 +418,7 @@ class Game(TimeStamped, SeedOwned):
             raise ValidationError({"projectile_keys": _("Must be a list of strings.")})
 
 
-class ScheduleEntry(TimeStamped, SeedOwned, Bilingual):
+class ScheduleEntry(TimeStamped, Versioned, SeedOwned, Bilingual):
     class Type(models.TextChoices):
         PLAY = "play", _("Play")
         BREAK = "break", _("Break")
@@ -386,7 +462,7 @@ class ScheduleEntry(TimeStamped, SeedOwned, Bilingual):
         return local.replace(tzinfo=event.tz)
 
 
-class Slide(TimeStamped, SeedOwned, Bilingual):
+class Slide(TimeStamped, Versioned, SeedOwned, Bilingual):
     class Layout(models.TextChoices):
         HERO = "hero", "hero"
         LIST = "list", "list"
@@ -433,7 +509,7 @@ class Slide(TimeStamped, SeedOwned, Bilingual):
         default=15, validators=[MinValueValidator(5), MaxValueValidator(120)]
     )
     bilingual_mode = models.CharField(
-        max_length=9, choices=BilingualMode, default=BilingualMode.ALTERNATE
+        max_length=9, choices=BilingualMode, default=BilingualMode.STACKED
     )
     priority = models.SmallIntegerField(
         default=50, validators=[MinValueValidator(0), MaxValueValidator(100)]
@@ -567,7 +643,7 @@ class SlideItem(models.Model):
             raise ValidationError(errors)
 
 
-class Screen(TimeStamped):
+class Screen(TimeStamped, Versioned):
     class LanguageMode(models.TextChoices):
         SLIDE = "slide", _("Follow each slide")
         HU = "hu", "Magyar"
@@ -618,7 +694,7 @@ class ScreenSlide(models.Model):
         return f"{self.screen_id}:{self.slide_id}"
 
 
-class AnnouncementTemplate(TimeStamped, SeedOwned, Bilingual):
+class AnnouncementTemplate(TimeStamped, Versioned, SeedOwned, Bilingual):
     class Level(models.TextChoices):
         INFO = "info", _("Info")
         WARNING = "warning", _("Warning")
@@ -699,9 +775,27 @@ class Announcement(TimeStamped, Bilingual):
 MAX_UPSTREAM_SECONDS = 10
 
 
+def is_forbidden_upstream_ip(raw: str) -> bool:
+    """Block loopback, link-local (cloud metadata), multicast and unspecified targets while
+    allowing RFC1918 LAN and Docker service networks."""
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_multicast
+    )
+
+
 def validate_upstream_url(value: str) -> None:
     """An http or https address. Unlike a public URL it may name a host without a dot: the
-    upstream systems are often reached by a name that only exists on the venue network."""
+    upstream systems are often reached by a name that only exists on the venue network.
+    Loopback, link-local and unspecified addresses are rejected."""
     try:
         parts = urlsplit(value)
         valid = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
@@ -709,9 +803,14 @@ def validate_upstream_url(value: str) -> None:
         valid = False
     if not valid or any(character.isspace() for character in value):
         raise ValidationError(_("Enter an address that starts with http:// or https://."))
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or is_forbidden_upstream_ip(host):
+        raise ValidationError(
+            _("Loopback, link-local and unspecified addresses cannot be used as upstream URLs.")
+        )
 
 
-class Integration(TimeStamped):
+class Integration(TimeStamped, Versioned):
     """Connection settings for one upstream system. One row per kind, created by the
     initial migration; organizers fill in the URL and credentials in the admin."""
 
@@ -752,9 +851,6 @@ class Integration(TimeStamped):
     token = models.CharField(max_length=500, blank=True)
     header_name = models.CharField(max_length=60, blank=True, default="Authorization")
     verify_tls = models.BooleanField(default=True)
-    ca_bundle = models.CharField(
-        max_length=300, blank=True, help_text=_("Path to a CA bundle for a venue certificate.")
-    )
     # Every screen waits for these when an upstream is slow, so they stay short.
     connect_timeout = models.FloatField(
         default=2.0, validators=[MinValueValidator(0.1), MaxValueValidator(MAX_UPSTREAM_SECONDS)]
@@ -842,6 +938,7 @@ class Integration(TimeStamped):
             self.password,
             self.token,
             self.header_name,
+            str(self.verify_tls),
             str(self.tournament_id),
         )
         return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]

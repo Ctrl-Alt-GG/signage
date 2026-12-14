@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Q
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 
 from signage.integrations.base import Result, refresh_lock
 from signage.integrations.registry import CLIENTS
@@ -108,12 +108,16 @@ class RenderContext:
         return [s for s in candidates if s.in_phase(phase) and s.is_valid_at(self.now)]
 
     @classmethod
-    def load(cls, now: datetime) -> RenderContext:
+    def load(cls, now: datetime, *, deadline: float | None = None) -> RenderContext:
         event = Event.get_solo()
         return cls(
             event=event,
             now=now,
-            deadline=time.monotonic() + settings.SIGNAGE_BUNDLE_UPSTREAM_SECONDS,
+            deadline=(
+                time.monotonic() + settings.SIGNAGE_BUNDLE_UPSTREAM_SECONDS
+                if deadline is None
+                else deadline
+            ),
             display=DisplaySettings.get_solo(),
             integrations={row.kind: row for row in Integration.objects.all()},
             values=placeholder_values(event),
@@ -135,22 +139,44 @@ class RenderContext:
         return self._results[kind]
 
 
+COUNTDOWN_LIVE_GRACE = timedelta(minutes=15)
+
+
 def _resolved_pair(slide: Slide, field: str, values: Values) -> dict[str, str]:
     return {lang: resolve(slide.text(field, lang), values[lang]) for lang in LANGS}
 
 
-def _resolved_items(items, values: Values) -> list[dict[str, str]]:
-    return [
-        {
-            "hu": resolve(item.text_hu, values["hu"]),
-            "en": resolve(item.text_en, values["en"]),
-            "icon": item.icon,
-        }
-        for item in items
-    ]
+def _resolved_items(
+    items, values: Values, slide_key: str, warnings: list[str] | None = None
+) -> list[dict[str, str]]:
+    raw_items = list(items)
+    resolved: list[dict[str, str]] = []
+    first_error: UnresolvedPlaceholderError | None = None
+    for item in raw_items:
+        try:
+            resolved.append(
+                {
+                    "hu": resolve(item.text_hu, values["hu"]),
+                    "en": resolve(item.text_en, values["en"]),
+                    "icon": item.icon,
+                }
+            )
+        except UnresolvedPlaceholderError as error:
+            if first_error is None:
+                first_error = error
+            if warnings is not None:
+                warnings.append(f"{slide_key}: item omitted (unresolved placeholder {error.name})")
+    if raw_items and not resolved and first_error is not None:
+        raise first_error
+    return resolved
 
 
-def slide_content(slide: Slide, event: Event, values: Values | None = None) -> dict[str, Any]:
+def slide_content(
+    slide: Slide,
+    event: Event,
+    values: Values | None = None,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
     values = values or placeholder_values(event)
     items = list(slide.items.all())
     content: dict[str, Any] = {
@@ -182,12 +208,16 @@ def slide_content(slide: Slide, event: Event, values: Values | None = None) -> d
         content["columns"] = [
             {
                 "title": _resolved_pair(slide, f"column{column}_title", values),
-                "items": _resolved_items([i for i in items if i.column == column], values),
+                "items": _resolved_items(
+                    [i for i in items if i.column == column], values, slide.key, warnings
+                ),
             }
             for column in (1, 2)
         ]
     else:
-        content["items"] = _resolved_items((i for i in items if i.column == 1), values)
+        content["items"] = _resolved_items(
+            (i for i in items if i.column == 1), values, slide.key, warnings
+        )
     if slide.link_url or slide.link_qr:
         url = slide.link_url
         qr_payload = _wifi_payload(event) if url == "wifi" else url
@@ -207,10 +237,10 @@ def live_data(slide: Slide, context: RenderContext, warnings: list[str]) -> dict
     if slide.source == Slide.Source.SCHEDULE:
         return context.schedule()
     if slide.source == Slide.Source.CLOCK:
-        if event.starts_at <= now:
+        if now >= event.starts_at + COUNTDOWN_LIVE_GRACE:
             warnings.append(f"{slide.key}: countdown target has passed")
             return None
-        return {"target": event.starts_at.isoformat(), "passed": False}
+        return {"target": event.starts_at.isoformat(), "passed": event.starts_at <= now}
     kind = LIVE_SOURCES[slide.source]
     if kind not in context.integrations or not context.integrations[kind].is_configured:
         warnings.append(f"{slide.key}: disabled, the {kind} integration is not configured")
@@ -228,16 +258,14 @@ def live_data(slide: Slide, context: RenderContext, warnings: list[str]) -> dict
         # so its browser would show the first frame for the rest of the day. The version
         # moves on whenever a newer frame can be had.
         version = int(now.timestamp() // settings.SIGNAGE_THUMBNAIL_CACHE_SECONDS)
-        data["live"] = [
-            {
-                **channel,
-                "thumbnail_url": (
-                    reverse("signage-api:thumbnail", kwargs={"stream_id": channel["id"]})
-                    + f"?v={version}"
-                ),
-            }
-            for channel in data.get("live", [])
-        ]
+        live_channels = []
+        for channel in data.get("live", []):
+            try:
+                thumb = reverse("signage-api:thumbnail", kwargs={"stream_id": channel["id"]})
+            except NoReverseMatch:
+                continue
+            live_channels.append({**channel, "thumbnail_url": f"{thumb}?v={version}"})
+        data["live"] = live_channels
     return data
 
 
@@ -390,7 +418,7 @@ def build_bundle(
         if slide.is_live and live is None and not preview_slide:
             continue
         try:
-            content = slide_content(slide, event, values)
+            content = slide_content(slide, event, values, warnings)
         except UnresolvedPlaceholderError as error:
             warnings.append(f"{slide.key}: unresolved placeholder {error.name}")
             if not preview_slide:
@@ -449,15 +477,26 @@ def build_bundle(
 def shared_bundle(screen: Screen, now: datetime) -> dict[str, Any]:
     """What every screen asks for, every few seconds: built once and shared for a moment,
     however many screens and others ask at once. While one request builds it, the others get
-    the bundle before it; with none yet, they wait for the one being built rather than build
-    it again. When that build fails, the next one in line builds."""
+    the bundle before it; on a cold cache they wait briefly for the first builder, and if a
+    slow upstream holds the lock past the wait bound they answer with local content instead
+    of starving gunicorn threads."""
     key = f"signage:bundle:{screen.pk}"
     if (bundle := cache.get(key)) is not None:
         return bundle
     previous = cache.get(f"{key}:last")
-    with refresh_lock(f"bundle-{screen.pk}", wait=previous is None) as acquired:
+    with refresh_lock(
+        f"bundle-{screen.pk}",
+        wait=previous is None,
+        wait_timeout=settings.SIGNAGE_BUNDLE_COLD_WAIT_SECONDS,
+    ) as acquired:
         if not acquired:
-            return previous
+            if (bundle := cache.get(key)) is not None:
+                return bundle
+            if previous is not None:
+                return previous
+            if (last := cache.get(f"{key}:last")) is not None:
+                return last
+            return build_bundle(screen, now, context=RenderContext.load(now, deadline=0.0))
         # Built by another request while this one waited.
         if (bundle := cache.get(key)) is not None:
             return bundle

@@ -18,13 +18,10 @@ event:
   # guess; set the real closing time in the admin.
   ends_at: "2026-10-04T08:00:00+02:00"
   timezone: "Europe/Budapest"
-  languages: ["hu", "en"]
-  default_language: "hu"
 
 venue:
   name: "DISTR3CT Event Cube"
-  address: "1037 Budapest, Nagymihály utca 2."
-  district: "Budapest III. (Óbuda)"
+  address: "1037 Budapest, Kalap utca 14."
   lat: 47.5513926
   lng: 19.0354529
   entrance_note:
@@ -83,8 +80,8 @@ links:
   # On the venue network the start page is the homepage itself.
   start: "https://www.ctrl-alt-gg.hu"
   homepage: "https://www.ctrl-alt-gg.hu"
+  program: "https://www.ctrl-alt-gg.hu/program/"
   recap: "https://www.ctrl-alt-gg.hu/recap/"
-  schedule: "https://www.ctrl-alt-gg.hu/schedule/"
   care: "https://care.ctrl-alt-gg.hu"
   spawn: "https://spawn.ctrl-alt-gg.hu"
   lobby: "https://lobby.ctrl-alt-gg.hu"
@@ -92,57 +89,18 @@ links:
   streams: "https://streams.ctrl-alt-gg.hu"
   filehost: "https://filehost.ctrl-alt-gg.hu"
   servers: "https://servers.ctrl-alt-gg.hu"
-  discord: "https://discord.gg/TVJ5Xh2NC3"
+  # The Discord server is private and invite-only; set the invite link in the admin.
+  discord: "CHANGE-ME"
   steam: "https://steamcommunity.com/groups/Ctrl-Alt-GG"
   youtube: "https://www.youtube.com/@Ctrl-Alt-GG"
   twitch: "https://www.twitch.tv/ctrl_alt_gg"
   email: "szervezok@ctrl-alt-gg.hu"
-
-filehost:
-  username: "lanshare"
-  password: "lanshare"
-  smb: '\\filehost.ctrl-alt-gg.hu'
-
-discord_channels:
-  - name: "#announcements"
-    hu: "hivatalos közlemények"
-    en: "official announcements"
-  - name: "#general"
-    hu: "általános, játékkeresés, közös rendelés"
-    en: "general chat, finding players, group orders"
-  - name: "#support"
-    hu: "segítségkérés"
-    en: "asking for help"
-  - name: "#highlights"
-    hu: "képek és játékpillanatok"
-    en: "pictures and gaming highlights"
-  - name: "#minecraft-chat"
-    hu: "a Minecraft szerver chatje"
-    en: "the Minecraft server chat"
 
 organizers:
   - "FiNT"
   - "Marcsello"
   - "TormaKris"
   - "Bence"
-
-social:
-  youtube:
-    handle: "@Ctrl-Alt-GG"
-    hu: "felvételek és összefoglalók"
-    en: "VODs and recaps"
-  twitch:
-    handle: "ctrl_alt_gg"
-    hu: "élő adás a rendezvényről"
-    en: "live from the event"
-  steam:
-    handle: "Ctrl-Alt-GG"
-    hu: "Steam csoport"
-    en: "Steam group"
-  discord:
-    handle: "discord.gg/TVJ5Xh2NC3"
-    hu: "közösség"
-    en: "community"
 
 # Phases drive which slides are in rotation. The organizer sets the current
 # phase in the admin; `auto` picks it from the clock using the boundaries

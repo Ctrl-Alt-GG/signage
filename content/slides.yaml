@@ -140,10 +140,13 @@ slides:
       en: "{wifi_note}"
     link:
       url: "wifi"
+      label:
+        hu: "Csatlakozás"
+        en: "Scan to connect"
       qr: true
     notes: >
       The credentials layout reads the exact SSID and password from the Event,
-      shows them in large monospace between quotation marks,
+      shows them in high-contrast monospace boxes with a security badge,
       and a WIFI: QR code so phones join with one scan. {wifi_note} resolves
       to wifi.note in event.yaml.
 
@@ -282,8 +285,8 @@ slides:
     items:
       - hu: "Steam, Epic, Battle.net: helyi cache-ből, gyorsan"
         en: "Steam, Epic, Battle.net: from the local cache, fast"
-      - hu: "Filehost: filehost.ctrl-alt-gg.hu (lanshare)"
-        en: "Filehost: filehost.ctrl-alt-gg.hu (lanshare)"
+      - hu: "Filehost: filehost.ctrl-alt-gg.hu"
+        en: "Filehost: filehost.ctrl-alt-gg.hu"
       - hu: "Felhőszinkront állítsd le"
         en: "Pause cloud sync"
       - hu: "Torrent és warez tilos"
@@ -611,10 +614,10 @@ slides:
       - hu: "Képek: www.ctrl-alt-gg.hu/recap"
         en: "Photos: www.ctrl-alt-gg.hu/recap"
     link:
-      url: "https://discord.gg/TVJ5Xh2NC3"
+      url: "https://www.ctrl-alt-gg.hu/recap/"
       label:
-        hu: "Discord"
-        en: "Discord"
+        hu: "www.ctrl-alt-gg.hu/recap"
+        en: "www.ctrl-alt-gg.hu/recap"
       qr: true
 
   # ------------------------------------------------------------- teardown

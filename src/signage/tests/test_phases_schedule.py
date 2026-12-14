@@ -42,6 +42,8 @@ def test_schedule_before_the_first_entry(event, at):
     view = build_schedule_view(event, at(-1))
     assert view.now == []
     assert [e.time for e in view.next] == ["15:30"]
+    assert view.later[0].time == "17:00"
+    assert len(view.later) > 1
 
 
 def test_schedule_groups_entries_sharing_a_time(event, at):
@@ -51,7 +53,8 @@ def test_schedule_groups_entries_sharing_a_time(event, at):
         "Build railways while the tournament runs",
     ]
     assert [e.time for e in view.next] == ["22:00"]
-    assert [e.time for e in view.later] == ["22:15"]
+    assert [e.time for e in view.later[:3]] == ["22:15", "23:00", "23:40"]
+    assert len(view.later) > 3
 
 
 def test_schedule_crosses_midnight(event, at):

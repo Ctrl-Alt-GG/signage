@@ -7,11 +7,22 @@
   {{ block.super }}
 {% endblock %}
 {% block result_list %}
-  {% if not cl.formset.conflict %}
-    {% for form in cl.formset %}{{ form.row_version }}{% endfor %}
-    {{ block.super }}
+  {% if cl.formset.conflict %}
+  <div class="signage-conflict-banner">
+    <p><strong>{% translate "Concurrent edit detected." %}</strong> {% translate "Your typed edits are kept below so you can copy them before reloading this page." %}</p>
+    {% if cl.formset.conflicts %}
+    <ul>
+      {% for item in cl.formset.conflicts %}
+      <li>
+        <strong>{{ item.label }}</strong>:
+        {% if item.deleted %}{% translate "deleted in another session" %}{% else %}{% translate "changed in the database since you opened this page" %}{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <p><a href="" class="button">{% translate "Reload latest values" %}</a></p>
+  </div>
   {% endif %}
-{% endblock %}
-{% block pagination %}
-  {% if not cl.formset.conflict %}{{ block.super }}{% endif %}
+  {% for form in cl.formset %}{{ form.row_version }}{% endfor %}
+  {{ block.super }}
 {% endblock %}

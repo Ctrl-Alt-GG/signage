@@ -53,9 +53,11 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
 - Backend: the latest Django. Django plugins and Python libraries first;
   custom code only when neither suffices. What is in use and why is
   visible in `pyproject.toml` and the settings.
-- Frontend: the latest React and Tailwind CSS v4 with daisyUI. React
-  plugins and TypeScript libraries first. Utilities, not custom CSS; one
-  stylesheet, `frontend/src/app.css`, holds the tokens.
+- Frontend: the latest React and Tailwind CSS v4. React plugins and
+  TypeScript libraries first, without unnecessary UI kits or carousel wrappers.
+  Utilities, not custom CSS; one stylesheet, `frontend/src/app.css`, holds the
+  tokens. Rotation mounts only the active slide so hidden live slides do not
+  poll thumbnails in the background.
 - Only the backend talks to other systems. The frontend talks only to the
   backend API. Upstream REST endpoints and credentials are configured in
   the admin (Integration rows); systems without an API are fed through
@@ -67,11 +69,25 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
   the event included, carries `origin=admin` and later imports skip it
   unless overwrite is requested, so a redeploy never undoes an organizer's
   edit. The background SVG is exchangeable in the admin.
-- Concurrent edits never overwrite each other silently. An import locks the
-  rows it checks for `origin=admin` before it writes them. An admin form
-  carries the version of the row it was opened on
-  (`src/signage/concurrency.py`); when the row has changed since, saving is
-  refused and the organizer reloads it.
+- Concurrent edits never overwrite each other silently. Versioned models
+  carry `django-concurrency`'s `AutoIncVersionField`. An import locks the
+  rows it checks for `origin=admin` before it writes them. Admin change forms
+  and editable lists verify a signed revision token
+  (`src/signage/concurrency.py`); when a row changed meanwhile, saving is
+  refused while keeping the organizer's typed inputs visible to copy.
+- Admin logins are protected by `django-axes` per-username lockout behind
+  nginx's IP rate limit. Uploaded background SVGs are capped at 2 MB and
+  parsed with `defusedxml`, rejecting DTDs, entities, scripts, event handlers
+  and external URLs.
+- Production caching uses `diskcache.DjangoCache` on the persistent `cache`
+  volume (`CACHE_DIR=/app/data/cache`), providing atomic `cache.add()` refresh
+  locks across gunicorn workers and preserving last-good upstream snapshots
+  across restarts.
+- Content YAML validation uses Pydantic v2 schemas in
+  `src/signage/content/lint.py`, shared by `scripts/render_content.py`,
+  `manage.py loadcontent` and admin YAML imports.
+- The OpenAPI schema is served to staff at `/api/schema/` via
+  `drf-spectacular` (no Swagger sidecar assets in the frontend image).
 - The database keeps the invariants that forms and the import check:
   date windows, ranges and the stage geometry are check constraints
   (`signage/migrations/0006_database_checks.py`), so a script or a bulk
@@ -87,9 +103,12 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
   MinIO was removed because the community server is unmaintained and the
   application only needs a few local files. The backend never serves static
   files in production. Back up the media volume with the database.
-- Access rights are fixed: the API is read-only and anonymous, the admin
-  is staff-only. Upstream errors name internal addresses, so they appear in
-  the admin overview and never in the API.
+- Access rights are fixed: the API is read-only and anonymous, the admin and
+  slide previews (`?preview=`, `?phase=`) are always staff-only (including
+  when `DEBUG=True`). Upstream errors name internal addresses, so they appear
+  in the admin overview and never in the API. Upstream URLs block loopback,
+  link-local and unspecified addresses while allowing LAN and Docker hosts;
+  public thumbnail fetches never forward upstream credentials.
 - An upstream operation has one deadline for all of its requests, and an
   answer has a size limit (`SIGNAGE_UPSTREAM_MAX_BYTES`,
   `SIGNAGE_THUMBNAIL_MAX_BYTES`). One request at a time builds the shared
@@ -123,15 +142,21 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
 - A request for the bundle gives up after 30 seconds, so the screen keeps
   asking. Live slides leave the rotation five minutes after the screen
   should have had a newer answer, whether its requests failed or still
-  wait; the countdown stays, as it runs on the screen's clock.
+  wait; the countdown stays until 15 minutes after `starts_at` (showing
+  "We are live!" during the grace window) and then leaves the rotation.
 - Live layouts fit the content-safe area with full lists in both
-  languages: eight server cards, four stream tiles, two live matches with
-  four upcoming and three results, six schedule rows.
+  languages: eight server cards, up to four stream tiles (adaptive 1/2/3/4
+  column grid), two live matches (with live scores) plus four upcoming and
+  three results (highlighting winners), six schedule rows.
 - A now/next column shows two entries, or one and the count of the
-  others.
-- The Wi-Fi layout reads exact structured credentials, preserving spaces.
-  Quotation marks show where each value begins and ends and are not part
-  of the credential. Open networks show no password.
+  others, with `later` covering all remaining schedule slots.
+- The Wi-Fi layout reads exact structured credentials, preserving spaces
+  inside high-contrast dark inset boxes with a security badge (no literal
+  surrounding quotation marks). Open networks show no password.
+- List slides omit individual items whose `{placeholder}` is unresolved
+  (such as `assembly_point` on `safety`) with a warning rather than dropping
+  the entire slide; a slide is dropped only if a required slide field or all
+  of its items are unresolved.
 - Live tournament matches appear in consecutive passes, two per page,
   with the displayed range and total shown. Each page keeps the slide's
   configured duration, so all matches appear during one rotation.
@@ -168,9 +193,9 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
 - Python 3.14, Django 6, `uv`, `ruff` (line length 100, rules
   `E F I N UP B SIM DJ RUF`), `src/` layout, settings split
   `base/development/production`, mirrored from `Ctrl-Alt-GG/streams`.
-- Frontend: React 19, TypeScript, Vite, Tailwind CSS v4 (`@tailwindcss/vite`)
-  with daisyUI components, TanStack Query for the API, openapi-fetch with
-  types generated from the backend schema.
+- Frontend: React 19, TypeScript, Vite, Tailwind CSS v4 (`@tailwindcss/vite`),
+  TanStack Query for the API, openapi-fetch with types generated from the
+  backend schema, and a curated static `lucide-react` icon map.
 - Bilingual content is data: `_hu` and `_en` columns, Hungarian required.
 - Hungarian is written natively, informal "te", second person, present
   tense. English is idiomatically independent, not a calque.
@@ -244,7 +269,7 @@ uv run pytest                              # Django checks, migrations, content 
 uv run python manage.py spectacular --file frontend/openapi.yaml --validate
 (cd frontend && pnpm openapi && pnpm typecheck && pnpm test && pnpm build)
 (cd frontend && pnpm preview) &            # :4173, proxies the backend on :8000
-uv run python scripts/screenshots.py       # safe area, clipping and overflow, with full live data
+uv run python scripts/screenshots.py --username <staff> --password <password>  # safe area, clipping and overflow, with full live data
 ```
 
 Production runs PostgreSQL. With `DATABASE_URL` set to a PostgreSQL

@@ -1,45 +1,77 @@
-"""Rows that two writers can change at the same time: organizers in the admin, and the YAML
-import that runs on every start. Both read a row with a lock before they decide on it, so
-neither writes over a change it has not seen; an admin page also refuses a change made over
-one that was saved after the page was opened (see `ConcurrentEditMixin`)."""
+"""Optimistic concurrency for the Django admin, built on django-concurrency's
+AutoIncVersionField.
+
+Every versioned model stores an integer `version` column that django-concurrency checks
+and increments atomically on save(). Change pages and editable lists embed a signed token
+of that revision; when a save arrives for an older revision, the row is locked in order,
+the stale write is rejected, and the organizer keeps their typed form values to review."""
 
 from __future__ import annotations
 
+from datetime import date, datetime, time
+from decimal import Decimal
+from uuid import UUID
+
+from concurrency.api import get_revision_of_object
+from concurrency.exceptions import RecordModifiedError
 from django import forms
 from django.contrib.admin.utils import flatten_fieldsets
 from django.core import signing
 from django.core.exceptions import ValidationError
-from django.db import models, router, transaction
-from django.utils.crypto import salted_hmac
+from django.db import models, transaction
+from django.forms.models import BaseModelFormSet
 from django.utils.translation import gettext_lazy as _
 
-
-def row_version(row: models.Model) -> str:
-    """Identifies what a row holds, as stored: its fields and many-to-many relations. Any
-    change to them, by anyone, gives another version."""
-    meta = row._meta
-    parts = [f"{field.attname}={field.value_to_string(row)}" for field in meta.concrete_fields]
-    for field in meta.many_to_many:
-        keys = sorted(str(obj.pk) for obj in getattr(row, field.name).all())
-        parts.append(f"{field.name}={','.join(keys)}")
-    return salted_hmac(meta.label, repr(parts), algorithm="sha256").hexdigest()[:24]
-
-
-def locked[M: models.Model](queryset: models.QuerySet[M]) -> M | None:
-    """The row of `queryset` as stored now, locked until the transaction ends: a writer that
-    got there first has finished, and a later one waits."""
-    return queryset.select_for_update().first()
-
-
 CHANGED_MEANWHILE = _(
-    "Someone else, or the content import, changed this since you opened the page, and saving "
-    "would undo it. Open the page again to see the change, then make yours."
+    "This changed after you opened the page. Copy any edits you want to keep, reload the "
+    "page to see the latest version, and save again."
 )
 
 
-class RowVersionForm(forms.ModelForm):
-    """Remembers what its row held when the page was opened, and refuses to save over a change
-    made since. The row stays locked from that check until the change is saved."""
+def _salt(model: type[models.Model], pk: object) -> str:
+    return f"version:{model._meta.label_lower}:{pk}"
+
+
+def row_version(row: models.Model) -> str:
+    """Signed token binding a row's primary key to its current django-concurrency revision."""
+    revision = get_revision_of_object(row)
+    return signing.Signer(salt=_salt(type(row), row.pk)).sign(str(revision))
+
+
+def parse_row_version(model: type[models.Model], pk: object, token: object) -> int | None:
+    if not isinstance(token, str) or not token:
+        return None
+    try:
+        return int(signing.Signer(salt=_salt(model, pk)).unsign(token))
+    except (signing.BadSignature, ValueError):
+        return None
+
+
+def locked[M: models.Model](queryset: models.QuerySet[M]) -> M | None:
+    return queryset.select_for_update().first()
+
+
+def _serialize_initial(value: object) -> object:
+    """JSON-safe encoding of a field's DB value, keeping None as None (never 'None')."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, (Decimal, UUID)):
+        return str(value)
+    return value
+
+
+def _restore_initial(field: forms.Field, raw: object) -> object:
+    if raw is None:
+        return None
+    if isinstance(field, forms.ModelChoiceField):
+        return raw
+    return field.to_python(raw)
+
+
+class VersionedFormMixin(forms.ModelForm):
+    """Checks the signed revision token against the locked database row before saving."""
 
     row_version = forms.CharField(widget=forms.HiddenInput, required=False)
 
@@ -51,24 +83,129 @@ class RowVersionForm(forms.ModelForm):
     def clean(self):
         cleaned = super().clean()
         if self.instance.pk is not None:
-            current = locked(type(self.instance)._default_manager.filter(pk=self.instance.pk))
-            if current is None or row_version(current) != cleaned.get("row_version"):
-                raise ValidationError(CHANGED_MEANWHILE, code="changed")
+            expected = parse_row_version(
+                type(self.instance), self.instance.pk, cleaned.get("row_version")
+            )
+            current = locked(type(self.instance).objects.filter(pk=self.instance.pk))
+            if current is None or expected is None or get_revision_of_object(current) != expected:
+                raise ValidationError(CHANGED_MEANWHILE)
+            self.instance.version = get_revision_of_object(current)
         return cleaned
 
 
+class VersionedListFormSet(BaseModelFormSet):
+    """Checks the django-concurrency revision of every edited row in an editable changelist.
+
+    Untouched rows that changed in the database are ignored. Conflicting rows are tagged
+    with `form.conflict = True` and `form.current_row` so the template can keep the
+    organizer's typed edits visible and highlight only the rows that changed elsewhere."""
+
+    def __init__(self, *args, **kwargs):
+        self.conflict = False
+        self.conflicts: list[dict[str, object]] = []
+        super().__init__(*args, **kwargs)
+
+    def add_fields(self, form, index):
+        super().add_fields(form, index)
+        meta = self.model._meta
+        editable = [name for name in form.fields if name not in (meta.pk.name, "DELETE")]
+        form.fields[meta.pk.name] = forms.CharField(
+            widget=forms.HiddenInput, initial=form.instance.pk
+        )
+        form.fields["row_version"] = forms.CharField(widget=forms.HiddenInput, required=False)
+        form.conflict = False
+        form.current_row = None
+        if not self.is_bound:
+            row = form.instance
+            original = {
+                name: _serialize_initial(meta.get_field(name).value_from_object(row))
+                for name in editable
+            }
+            form.initial["row_version"] = signing.dumps(
+                [str(row.pk), get_revision_of_object(row), original], salt=meta.label
+            )
+            return
+
+        token = self.data.get(form.add_prefix("row_version"), "")
+        try:
+            pk, version, original = signing.loads(token, salt=meta.label)
+            assert isinstance(version, int) and isinstance(original, dict)
+            assert set(original) == set(editable)
+            submitted_pk = str(self.data.get(form.add_prefix(meta.pk.name), ""))
+            assert submitted_pk == pk
+        except (signing.BadSignature, AssertionError, TypeError, ValueError):
+            form.original_pk, form.original_version, form.original_valid = None, None, False
+            return
+
+        form.original_pk, form.original_version, form.original_valid = pk, version, True
+        for name, value in original.items():
+            form.initial[name] = _restore_initial(form.fields[name], value)
+        form.initial.update({meta.pk.name: pk, "row_version": token})
+        # Skip per-row model/constraint validation on untouched rows in editable lists.
+        form.empty_permitted = True
+
+    def full_clean(self):
+        if self.is_bound:
+            edited = [form for form in self.forms if not form.original_valid or form.has_changed()]
+            if any(not form.original_valid for form in edited):
+                self.conflict = True
+                for form in edited:
+                    if not form.original_valid:
+                        form.conflict = True
+            elif edited:
+                pks = sorted({form.original_pk for form in edited})
+                rows = {
+                    str(row.pk): row
+                    for row in self.model.objects.filter(pk__in=pks)
+                    .order_by("pk")
+                    .select_for_update()
+                }
+                conflicts: list[dict[str, object]] = []
+                for form in edited:
+                    row = rows.get(form.original_pk)
+                    if row is None or get_revision_of_object(row) != form.original_version:
+                        form.conflict = True
+                        form.current_row = row
+                        conflicts.append(
+                            {
+                                "pk": form.original_pk,
+                                "deleted": row is None,
+                                "row": row,
+                                "label": str(row) if row is not None else str(form.original_pk),
+                            }
+                        )
+                    else:
+                        form.instance = row
+                if conflicts:
+                    self.conflict = True
+                    self.conflicts = conflicts
+        super().full_clean()
+
+    def clean(self):
+        if self.conflict:
+            raise ValidationError(CHANGED_MEANWHILE, code="changed")
+        super().clean()
+
+
 class ConcurrentEditMixin:
-    """For rows that organizers, and the content import that runs on every start, change at
-    the same time: the change page refuses to save over a change it has not seen."""
+    """ModelAdmin mixin wiring VersionedFormMixin and VersionedListFormSet."""
+
+    change_list_template = "admin/signage/change_list_with_import.html"
+
+    def get_exclude(self, request, obj=None):
+        exclude = list(super().get_exclude(request, obj) or ())
+        if "version" not in exclude:
+            exclude.append("version")
+        return exclude
 
     def get_form(self, request, obj=None, change=False, **kwargs):
-        if obj is not None and self.has_change_permission(request, obj):
-            base = kwargs.get("form") or self.form
-            kwargs["form"] = type(f"RowVersioned{base.__name__}", (RowVersionForm, base), {})
+        base = kwargs.get("form", self.form)
+        if not issubclass(base, VersionedFormMixin):
+            kwargs["form"] = type(f"Versioned{base.__name__}", (VersionedFormMixin, base), {})
         return super().get_form(request, obj, change=change, **kwargs)
 
     def get_fieldsets(self, request, obj=None):
-        fieldsets = list(super().get_fieldsets(request, obj))
+        fieldsets = super().get_fieldsets(request, obj)
         if (
             obj is None
             or not self.has_change_permission(request, obj)
@@ -77,79 +214,18 @@ class ConcurrentEditMixin:
             return fieldsets
         return [*fieldsets, (None, {"fields": ("row_version",), "classes": ("hidden",)})]
 
-    change_list_template = "admin/signage/change_list_with_import.html"
-
-    def get_queryset(self, request):
-        relations = [field.name for field in self.model._meta.many_to_many]
-        return super().get_queryset(request).prefetch_related(*relations)
-
     def get_changelist_formset(self, request, **kwargs):
-        return super().get_changelist_formset(request, formset=VersionedList, **kwargs)
+        kwargs.setdefault("formset", VersionedListFormSet)
+        return super().get_changelist_formset(request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        try:
+            super().save_model(request, obj, form, change)
+        except RecordModifiedError as error:
+            raise ValidationError(CHANGED_MEANWHILE) from error
 
     def changelist_view(self, request, extra_context=None):
-        # Django's own list transaction starts after validation, too late to take the locks.
         if request.method == "POST" and "_save" in request.POST:
-            with transaction.atomic(using=router.db_for_write(self.model)):
+            with transaction.atomic():
                 return super().changelist_view(request, extra_context)
         return super().changelist_view(request, extra_context)
-
-
-class VersionedList(forms.BaseModelFormSet):
-    """Measure intent against what was rendered. An untouched stale row is not an edit."""
-
-    conflict = False
-
-    def add_fields(self, form, index):
-        super().add_fields(form, index)
-        meta = self.model._meta
-        row = form.instance
-        # The formset already loaded the instances by ID. The signed ID and locked
-        # comparison below replace ModelChoiceField's separate query for every row.
-        form.fields[meta.pk.name] = forms.CharField(widget=forms.HiddenInput, initial=row.pk)
-        form.fields["row_version"] = forms.CharField(widget=forms.HiddenInput)
-        if not self.is_bound:
-            original = {name: str(getattr(row, name)) for name in form._meta.fields}
-            form.initial["row_version"] = signing.dumps(
-                [str(row.pk), row_version(row), original], salt=meta.label
-            )
-            return
-
-        token = self.data.get(form.add_prefix("row_version"), "")
-        try:
-            pk, version, original = signing.loads(token, salt=meta.label)
-        except signing.BadSignature:
-            self.conflict = True
-            return
-        if pk != self.data.get(form.add_prefix(meta.pk.name)) or set(original) != set(
-            form._meta.fields
-        ):
-            self.conflict = True
-            return
-        form.original_version = version
-        form.initial.update({name: form.fields[name].to_python(v) for name, v in original.items()})
-        form.initial.update({meta.pk.name: pk, "row_version": token})
-        form.empty_permitted = True
-
-    def full_clean(self):
-        if self.is_bound:
-            changed = [form for form in self.forms if form.has_changed()]
-            ids = [form.instance.pk for form in changed if not form.instance._state.adding]
-            if len(set(ids)) != len(changed):
-                self.conflict = True
-            if ids and not self.conflict:
-                locked_rows = (
-                    self.get_queryset().filter(pk__in=ids).order_by("pk").select_for_update()
-                )
-                current = {row.pk: row for row in locked_rows}
-                for form in changed:
-                    row = current.get(form.instance.pk)
-                    if row is None or row_version(row) != form.original_version:
-                        self.conflict = True
-                        break
-                    form.instance = row
-        super().full_clean()
-
-    def clean(self):
-        if self.conflict:
-            raise ValidationError(CHANGED_MEANWHILE, code="changed")
-        super().clean()

@@ -4,19 +4,38 @@
 <div id="content-main">
 {% if not template %}
   <p>{% translate "Choose what to announce. Nothing goes on the screens until you publish on the next page." %}</p>
+  {% if takeover_templates %}
   <div class="module">
+    <h2>{% translate "Takeovers (replace the rotation while active)" %}</h2>
     <table>
-      <thead><tr><th>{% translate "Template" %}</th><th>{% translate "Level" %}</th><th>{% translate "Shown as" %}</th><th>{% translate "Text" %}</th></tr></thead>
+      <thead><tr><th>{% translate "Template" %}</th><th>{% translate "Level" %}</th><th>{% translate "Text" %}</th></tr></thead>
       <tbody>
-      {% for row in templates %}
+      {% for row in takeover_templates %}
         <tr>
           <th><a href="?template={{ row.pk }}">{{ row.key }}</a></th>
-          <td>{{ row.get_level_display }}</td>
-          <td>{% if row.takeover %}{% translate "Takeover: replaces the slides" %}{% else %}{% translate "Bar under the slides" %}{% endif %}</td>
+          <td><span class="signage-badge signage-badge-{{ row.level }}">{{ row.get_level_display }}</span></td>
+          <td>{{ row.text_hu }}<br><span class="help">{{ row.text_en }}</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <div class="module">
+    <h2>{% translate "Notice bars (pinned beneath the slides)" %}</h2>
+    <table>
+      <thead><tr><th>{% translate "Template" %}</th><th>{% translate "Level" %}</th><th>{% translate "Text" %}</th></tr></thead>
+      <tbody>
+      {% for row in bar_templates %}
+        <tr>
+          <th><a href="?template={{ row.pk }}">{{ row.key }}</a></th>
+          <td><span class="signage-badge signage-badge-{{ row.level }}">{{ row.get_level_display }}</span></td>
           <td>{{ row.text_hu }}<br><span class="help">{{ row.text_en }}</span></td>
         </tr>
       {% empty %}
-        <tr><td colspan="4">{% translate "There are no templates yet. Import announcements.yaml, or add one." %}</td></tr>
+        {% if not takeover_templates %}
+        <tr><td colspan="3">{% translate "There are no templates yet. Import announcements.yaml, or add one." %}</td></tr>
+        {% endif %}
       {% endfor %}
       </tbody>
     </table>
@@ -24,7 +43,7 @@
 {% else %}
   <p>
     <strong>{{ template.key }}</strong>:
-    {{ template.get_level_display }},
+    <span class="signage-badge signage-badge-{{ template.level }}">{{ template.get_level_display }}</span>,
     {% if template.takeover %}{% translate "takeover: replaces the slides while it is on" %}{% else %}{% translate "a bar under the slides" %}{% endif %}.
     <a href="{% url 'admin:signage_announcement_from_template' %}">{% translate "Choose another template" %}</a>
   </p>

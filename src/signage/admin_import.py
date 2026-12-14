@@ -7,7 +7,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
@@ -80,10 +80,12 @@ class YamlImportMixin:
         if not self.can_import(request):
             raise PermissionDenied
         form = YamlImportForm(request.POST or None, request.FILES or None)
+        preview_report = None
         if request.method == "POST" and form.is_valid():
             if form.cleaned_data["prune"] and not self.has_delete_permission(request):
                 raise PermissionDenied
             upload = form.cleaned_data["file"]
+            dry_run = "preview" in request.POST
             try:
                 text = upload.read().decode("utf-8")
                 lint.lint_text(text, upload.name)
@@ -91,9 +93,20 @@ class YamlImportMixin:
                 if not isinstance(data, dict):
                     raise lint.LintError(_("the top level must be a mapping"))
                 self.lint_yaml(data)
-                report = self.run_yaml_loader(
-                    data, overwrite=form.cleaned_data["overwrite"], prune=form.cleaned_data["prune"]
-                )
+                if dry_run:
+                    with transaction.atomic():
+                        preview_report = self.run_yaml_loader(
+                            data,
+                            overwrite=form.cleaned_data["overwrite"],
+                            prune=form.cleaned_data["prune"],
+                        )
+                        transaction.set_rollback(True)
+                else:
+                    report = self.run_yaml_loader(
+                        data,
+                        overwrite=form.cleaned_data["overwrite"],
+                        prune=form.cleaned_data["prune"],
+                    )
             except (
                 lint.LintError,
                 yaml.YAMLError,
@@ -110,18 +123,20 @@ class YamlImportMixin:
             ) as error:
                 form.add_error("file", _("Import failed: %(error)s") % {"error": error})
             else:
-                messages.success(request, report.summary())
-                for item in report.removed:
-                    messages.warning(request, _("Removed %(item)s") % {"item": item})
-                for item in report.skipped:
-                    messages.warning(request, _("Skipped %(item)s") % {"item": item})
-                for warning in report.warnings:
-                    messages.warning(request, warning)
-                info = self.model._meta.app_label, self.model._meta.model_name
-                return redirect("admin:{}_{}_changelist".format(*info))
+                if not dry_run:
+                    messages.success(request, report.summary())
+                    for item in report.removed:
+                        messages.warning(request, _("Removed %(item)s") % {"item": item})
+                    for item in report.skipped:
+                        messages.warning(request, _("Skipped %(item)s") % {"item": item})
+                    for warning in report.warnings:
+                        messages.warning(request, warning)
+                    info = self.model._meta.app_label, self.model._meta.model_name
+                    return redirect("admin:{}_{}_changelist".format(*info))
         context = {
             **self.admin_site.each_context(request),
             "form": form,
+            "preview_report": preview_report,
             "opts": self.model._meta,
             "title": _("Import %(name)s from YAML") % {"name": self.yaml_name},
         }

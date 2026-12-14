@@ -30,6 +30,11 @@ export const UI = {
     previewNeedsLogin: "Az előnézethez jelentkezz be az adminban.",
     network: "Hálózat",
     password: "Jelszó",
+    openNetwork: "Nyílt hálózat",
+    protectedNetwork: "WPA2/WPA3",
+    levelInfo: "Infó",
+    levelWarning: "Figyelem",
+    levelUrgent: "Sürgős",
     liveMatchPages: "Élő meccsek oldala",
     streamsUnavailable: "Az élő adások listája most nem érhető el.",
   },
@@ -55,6 +60,11 @@ export const UI = {
     previewNeedsLogin: "Sign in to the admin to preview a slide.",
     network: "Network",
     password: "Password",
+    openNetwork: "Open network",
+    protectedNetwork: "WPA2/WPA3",
+    levelInfo: "Info",
+    levelWarning: "Heads up",
+    levelUrgent: "Urgent",
     liveMatchPages: "Live match page",
     streamsUnavailable: "The list of live streams is not available right now.",
   },
@@ -71,7 +81,7 @@ export type UiKey = Exclude<keyof typeof UI.hu, CountKey>;
 /** A chrome label in one language, or "magyar · english" when the pass shows both. */
 export function ui(key: UiKey, lang: PassLang): string {
   if (lang !== "both") return UI[lang][key];
-  return `${UI.hu[key]} · ${UI.en[key]}`;
+  return UI.hu[key] === UI.en[key] ? UI.hu[key] : `${UI.hu[key]} · ${UI.en[key]}`;
 }
 
 export function uiMore(count: number, lang: PassLang, what: CountKey = "more"): string {

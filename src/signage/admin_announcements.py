@@ -18,7 +18,10 @@ class AnnouncementFromTemplateForm(forms.Form):
         label=_("Show it for"),
         coerce=int,
         choices=(
+            (2, _("2 minutes")),
+            (5, _("5 minutes")),
             (10, _("10 minutes")),
+            (15, _("15 minutes")),
             (30, _("30 minutes")),
             (60, _("60 minutes")),
             (0, _("until ended in the list")),
@@ -94,7 +97,10 @@ class PublishAnnouncementMixin:
             "template": template,
         }
         if template is None:
-            context["templates"] = AnnouncementTemplate.objects.all()
+            templates = list(AnnouncementTemplate.objects.all())
+            context["templates"] = templates
+            context["takeover_templates"] = [row for row in templates if row.takeover]
+            context["bar_templates"] = [row for row in templates if not row.takeover]
             return TemplateResponse(
                 request, "admin/signage/announcement_from_template.html", context
             )

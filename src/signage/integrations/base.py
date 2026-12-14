@@ -13,23 +13,23 @@ may be larger than its format allows.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
-import ssl
+import socket
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
 import httpx
 from django.conf import settings
 from django.core.cache import cache
 
-from signage.models import MAX_UPSTREAM_SECONDS, Integration
+from signage.models import MAX_UPSTREAM_SECONDS, Integration, is_forbidden_upstream_ip
 
 log = logging.getLogger(__name__)
 
@@ -105,24 +105,52 @@ def _redirect_hint(error: httpx.HTTPStatusError, base_url: str) -> str:
 
 
 @contextmanager
-def refresh_lock(key: str, *, wait: bool = False) -> Iterator[bool]:
-    """One refresher across gunicorn processes and threads. Django's filesystem cache
-    implements `add` as a separate read and write, so it cannot provide this lock. The
-    file lock lasts through the request, even when an upstream takes longer than the
-    cache period, and the OS releases it if a worker exits. With `wait`, it waits for the
-    holder to finish instead of yielding False."""
-    directory = Path(settings.SIGNAGE_LOCK_DIR)
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / f"{key}.lock").open("a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-        else:
-            try:
-                yield True
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+def refresh_lock(
+    key: str, *, wait: bool = False, wait_timeout: float = 2.0, ttl: int = 30
+) -> Iterator[bool]:
+    """One refresher across gunicorn processes and threads, backed by atomic cache.add().
+    The lock expires after `ttl` seconds if a worker dies mid-request, and release only
+    removes the lock if this caller still owns it. With `wait`, polls briefly up to
+    `wait_timeout` seconds instead of blocking a gunicorn thread indefinitely."""
+    lock_key = f"signage:lock:{key}"
+    token = uuid.uuid4().hex
+    acquired = bool(cache.add(lock_key, token, ttl))
+    if not acquired and wait and wait_timeout > 0:
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.025)
+            acquired = bool(cache.add(lock_key, token, ttl))
+            if acquired:
+                break
+    try:
+        yield acquired
+    finally:
+        if acquired and cache.get(lock_key) == token:
+            cache.delete(lock_key)
+
+
+def verify_upstream_target(url: str) -> None:
+    """Reject loopback, link-local and unspecified hosts both statically and after DNS
+    resolution, guarding against DNS rebinding while allowing offline test hostnames."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if (
+        not host
+        or host == "localhost"
+        or host.endswith(".localhost")
+        or is_forbidden_upstream_ip(host)
+    ):
+        raise ValueError(f"upstream address is not allowed: {url}")
+    try:
+        infos = socket.getaddrinfo(
+            host, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM
+        )
+    except OSError:
+        return
+    for info in infos:
+        addr = info[4][0]
+        if is_forbidden_upstream_ip(addr):
+            raise ValueError(f"upstream host resolves to a forbidden address: {addr}")
 
 
 def media_type(response: httpx.Response) -> str:
@@ -241,16 +269,17 @@ class IntegrationClient[T]:
     def _request(self, budget: Budget) -> T:
         raise NotImplementedError
 
-    def client(self) -> httpx.Client:
+    def client(self, *, authenticated: bool = True) -> httpx.Client:
         assert self.config is not None
-        verify: bool | ssl.SSLContext = self.config.verify_tls
-        if self.config.verify_tls and self.config.ca_bundle:
-            verify = ssl.create_default_context(cafile=self.config.ca_bundle)
+        verify_upstream_target(self.config.base_url)
+        headers = {"Accept": "application/json"}
+        if authenticated:
+            headers.update(self.config.auth_headers())
         return httpx.Client(
             base_url=self.config.base_url,
-            headers={"Accept": "application/json", **self.config.auth_headers()},
-            auth=self.config.basic_auth(),
-            verify=verify,
+            headers=headers,
+            auth=self.config.basic_auth() if authenticated else None,
+            verify=self.config.verify_tls,
             # The client carries the upstream's credentials, which a redirect would hand
             # to wherever it points.
             follow_redirects=False,

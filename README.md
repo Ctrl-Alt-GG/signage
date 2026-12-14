@@ -23,18 +23,21 @@ to manage it. In the admin you set the event facts and the Wi-Fi, pick the
 phase, edit slides and the schedule, publish announcements from templates,
 upload a different background SVG, add screens, and configure the
 Projectile, Bracket and Streams connections (URL, credentials, timeouts).
-The Overview, linked from the admin's front page, shows the phase, every
-screen with a live preview, and the state of each connection. Nothing else
-needs editing during an event. A screen turned off in the admin shows only
-the background.
+The Overview, linked from the admin's front page, is the live-event control
+desk: it flags unset `CHANGE-ME` fields, switches phases (including Auto mode),
+ends active announcements, launches template announcements, previews every
+screen, and shows and refreshes each upstream connection. Nothing else needs
+editing during an event. A screen turned off in the admin shows only the
+background.
 
 ## During an event
 
-If an editable list reports a conflict, copy your intended changes before
-reloading. Check the latest values, then reapply only what still needs
-changing. One conflicting edit stops the whole submission. Rows you left
-untouched keep any changes another organizer has made. Repeating an
-unchanged content import leaves existing edit versions intact.
+If an editable list reports a conflict, your typed edits stay visible in the
+table so you can copy them before reloading. Check the latest values, then
+reapply only what still needs changing. One conflicting edit stops the whole
+submission. Rows you left untouched keep any changes another organizer has
+made. Repeating an unchanged content import leaves existing edit versions
+intact. YAML imports also support a dry-run preview before saving.
 
 A notice bar needs 104 pixels of the safe area. Preview a slide with a bar
 when changing the display geometry. Matching translations appear once.
@@ -92,7 +95,9 @@ One image per component, each holding only what that component needs:
   files, so kiosks talk to one origin.
 
 Background uploads live in the backend's persistent `media` volume and are
-served through the API. Back up that volume alongside the database. Existing
+served through the API. Upstream last-good snapshots and atomic refresh locks
+live in the persistent `cache` volume (`DiskCache`), so restarts do not wipe
+last-good data. Back up the `media` volume alongside the database. Existing
 S3 background uploads must be copied to `media/background/` before switching
 to this stack; keep their existing relative file names from Display settings.
 Static files are included in the frontend image and need no storage service.
@@ -141,17 +146,19 @@ is in `docker/nginx/default.conf.template`.
 python3 scripts/render_content.py --check
 ```
 
-The script needs PyYAML and fails on missing translations, too many bullets
-or banned typography. Without `--check` it also renders a Markdown preview
-to the git-ignored `docs/content.md`.
+The script uses PyYAML and Pydantic v2 and fails on missing translations,
+invalid dates or colours, too many bullets, or banned typography. Without
+`--check` it also renders a Markdown preview to the git-ignored
+`docs/content.md`.
 
 ## Stack
 
-Django 6 with django-solo, Django REST framework, drf-spectacular and
-filesystem uploads on the backend; React 19, TypeScript, Vite, Tailwind CSS v4
-and daisyUI with TanStack Query, Embla Carousel and friends on the display;
-nginx for the static files. Versions are pinned in `pyproject.toml`,
-`uv.lock`, `frontend/package.json` and the Dockerfiles.
+Django 6 with django-solo, django-concurrency, django-axes, DiskCache,
+Django REST framework, drf-spectacular, Pydantic v2, defusedxml and
+filesystem uploads on the backend; React 19, TypeScript, Vite, Tailwind CSS v4,
+TanStack Query and Lucide icons on the display; nginx for the static files.
+Versions are pinned in `pyproject.toml`, `uv.lock`, `frontend/package.json`
+and the Dockerfiles.
 
 ## License
 

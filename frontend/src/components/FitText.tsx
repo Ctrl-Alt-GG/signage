@@ -15,11 +15,18 @@ function useFontsReady(): boolean {
   return ready;
 }
 
+function overflows(element: HTMLDivElement): boolean {
+  return (
+    element.scrollHeight > element.clientHeight + 1 ||
+    element.scrollWidth > element.clientWidth + 1
+  );
+}
+
 /** Shows its content at the largest font size between `max` and `min` at which it fits
-    the box, instead of cutting it off. The box needs a size of its own from its classes:
-    a height or a maximum height for text that wraps, a width for a single line.
-    Children size themselves in `em`. `watch` names the content, so a new text is fitted
-    again. */
+    the box, instead of cutting it off. Uses binary search to minimize layout reflows.
+    The box needs a size of its own from its classes: a height or a maximum height for
+    text that wraps, a width for a single line. Children size themselves in `em`.
+    `watch` names the content, so a new text is fitted again. */
 export function FitText({
   max,
   min,
@@ -44,15 +51,22 @@ export function FitText({
     const fit = () => {
       // Ignore resize notifications caused by our own font-size changes.
       if (width === element.clientWidth && height === element.clientHeight && width > 0) return;
-      let size = max;
-      element.style.fontSize = `${size}px`;
-      while (
-        size > min &&
-        (element.scrollHeight > element.clientHeight + 1 ||
-          element.scrollWidth > element.clientWidth + 1)
-      ) {
-        size = Math.max(min, size - 2);
-        element.style.fontSize = `${size}px`;
+      element.style.fontSize = `${max}px`;
+      if (max > min && overflows(element)) {
+        let low = min;
+        let high = max - 1;
+        let best = min;
+        while (low <= high) {
+          const mid = (low + high) >> 1;
+          element.style.fontSize = `${mid}px`;
+          if (overflows(element)) {
+            high = mid - 1;
+          } else {
+            best = mid;
+            low = mid + 1;
+          }
+        }
+        element.style.fontSize = `${best}px`;
       }
       width = element.clientWidth;
       height = element.clientHeight;
