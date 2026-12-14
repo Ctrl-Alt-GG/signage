@@ -26,10 +26,9 @@ RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost DATABASE_URL=sqlite:/
 
 # Stage 2: the Vite build.
 FROM node:26-trixie-slim AS build
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /build
-RUN corepack enable
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 COPY --from=backend /openapi.yaml ./openapi.yaml

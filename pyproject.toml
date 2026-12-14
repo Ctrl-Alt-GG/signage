@@ -3,7 +3,7 @@ name = "signage"
 version = "0.1.0"
 description = "Digital signage for the Ctrl-Alt-GG LAN party"
 readme = "README.md"
-requires-python = ">=3.13,<3.15"
+requires-python = ">=3.13,<3.16"
 license = "GPL-3.0-only"
 dependencies = [
     "django>=6.1,<6.2",
