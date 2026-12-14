@@ -5,7 +5,7 @@
 # Stage 1: what the backend contributes to this image. The OpenAPI schema from its
 # serializers, which the display's TypeScript types are generated from, so they always
 # match the API the image will talk to. And the static files of the Django admin.
-FROM python:3.15-slim-trixie AS backend
+FROM python:3.14-slim-trixie AS backend
 ENV DJANGO_SETTINGS_MODULE=config.settings.production \
     PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -26,10 +26,9 @@ RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost DATABASE_URL=sqlite:/
 
 # Stage 2: the Vite build.
 FROM node:26-trixie-slim AS build
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /build
-RUN corepack enable
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 COPY --from=backend /openapi.yaml ./openapi.yaml
