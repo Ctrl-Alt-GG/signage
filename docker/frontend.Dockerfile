@@ -25,7 +25,7 @@ RUN DJANGO_SECRET_KEY=build DJANGO_ALLOWED_HOSTS=localhost DATABASE_URL=sqlite:/
     uv run --frozen --no-dev python manage.py collectstatic --noinput
 
 # Stage 2: the Vite build.
-FROM node:24-trixie-slim AS build
+FROM node:26-trixie-slim AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /build
 RUN corepack enable
