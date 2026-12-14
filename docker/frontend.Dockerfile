@@ -5,7 +5,7 @@
 # Stage 1: what the backend contributes to this image. The OpenAPI schema from its
 # serializers, which the display's TypeScript types are generated from, so they always
 # match the API the image will talk to. And the static files of the Django admin.
-FROM python:3.14-slim-trixie AS backend
+FROM python:3.15-slim-trixie AS backend
 ENV DJANGO_SETTINGS_MODULE=config.settings.production \
     PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \

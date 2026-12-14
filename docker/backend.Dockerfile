@@ -1,6 +1,6 @@
 # The Django backend: admin, JSON API, integrations. Nothing else runs here: the display and
 # the admin's static files are the frontend image.
-FROM python:3.14-slim-trixie
+FROM python:3.15-slim-trixie
 
 LABEL org.opencontainers.image.description="Ctrl-Alt-GG Signage backend: Django admin and JSON API."
 
