@@ -7,11 +7,12 @@ DEBUG = False
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS")
 
-# DiskCache stores entries in SQLite on the persistent cache volume so atomic cache.add()
-# works across gunicorn workers and last-good upstream snapshots survive restarts.
+# Keep refresh locks atomic across workers and snapshots persistent across restarts.
+# The backend's default disk would unpickle data from the cache volume.
 CACHES = {
     "default": {
-        "BACKEND": "diskcache.DjangoCache",
+        "BACKEND": "diskcache_community.DjangoCache",
+        "DISK": "signage.cache.SignageDisk",
         "LOCATION": env("CACHE_DIR", default=str(BASE_DIR / "data" / "cache")),
         "SHARDS": 4,
         "DATABASE_TIMEOUT": 0.25,

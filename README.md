@@ -96,8 +96,10 @@ One image per component, each holding only what that component needs:
 
 Background uploads live in the backend's persistent `media` volume and are
 served through the API. Upstream last-good snapshots and atomic refresh locks
-live in the persistent `cache` volume (`DiskCache`), so restarts do not wipe
-last-good data. Back up the `media` volume alongside the database. Existing
+live in the persistent `cache` volume, so restarts do not wipe last-good data.
+The first deployment with JSON caching ignores old pickled entries. Deploy
+while the upstream systems are available so screens can refresh their data.
+Back up the `media` volume alongside the database. Existing
 S3 background uploads must be copied to `media/background/` before switching
 to this stack; keep their existing relative file names from Display settings.
 Static files are included in the frontend image and need no storage service.
@@ -153,7 +155,7 @@ invalid dates or colours, too many bullets, or banned typography. Without
 
 ## Stack
 
-Django 6 with django-solo, django-concurrency, django-axes, DiskCache,
+Django 6 with django-solo, django-concurrency, django-axes, diskcache-community,
 Django REST framework, drf-spectacular, Pydantic v2, defusedxml and
 filesystem uploads on the backend; React 19, TypeScript, Vite, Tailwind CSS v4,
 TanStack Query and Lucide icons on the display; nginx for the static files.

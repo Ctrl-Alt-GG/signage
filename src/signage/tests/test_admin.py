@@ -1,6 +1,7 @@
 import re
 from collections import Counter
 from datetime import timedelta
+from html.parser import HTMLParser
 
 import pytest
 from django.contrib import admin
@@ -471,6 +472,17 @@ def test_lists_read_the_event_and_the_display_settings_once(admin_client, conten
     assert calls == {"Event": 1, "DisplaySettings": 1}
 
 
+class _AdminHTMLParser(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        # Browsers keep the first occurrence of a duplicate attribute.
+        attributes = dict(reversed(attrs))
+        assert tag != "style" and "style" not in attributes, self.get_starttag_text()
+        if tag == "script":
+            src = (attributes.get("src") or "").strip()
+            script_type = (attributes.get("type") or "").strip().lower()
+            assert src or script_type == "application/json", self.get_starttag_text()
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -486,9 +498,9 @@ def test_admin_pages_need_no_inline_style_or_script(admin_client, content, url):
     response = admin_client.get(url)
     policy = response["Content-Security-Policy"]
     assert "default-src 'self'" in policy and "unsafe-inline" not in policy
-    page = response.content.decode()
-    assert " style=" not in page
-    assert not re.search(r"<script(?![^>]*\bsrc=)(?![^>]*application/json)[^>]*>", page)
+    parser = _AdminHTMLParser()
+    parser.feed(response.content.decode())
+    parser.close()
 
 
 def test_game_colours_reach_the_list_without_a_style_attribute(admin_client, content):

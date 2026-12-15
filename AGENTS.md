@@ -79,10 +79,11 @@ Do not repeat versions or URLs in prose; link to the file that pins them.
   nginx's IP rate limit. Uploaded background SVGs are capped at 2 MB and
   parsed with `defusedxml`, rejecting DTDs, entities, scripts, event handlers
   and external URLs.
-- Production caching uses `diskcache.DjangoCache` on the persistent `cache`
-  volume (`CACHE_DIR=/app/data/cache`), providing atomic `cache.add()` refresh
-  locks across gunicorn workers and preserving last-good upstream snapshots
-  across restarts.
+- Production caching uses `diskcache_community.DjangoCache` on the persistent
+  `cache` volume (`CACHE_DIR=/app/data/cache`). It provides atomic `cache.add()`
+  refresh locks across gunicorn workers and preserves last-good upstream
+  snapshots across restarts. `signage.cache.SignageDisk` extends `SafeJSONDisk`
+  to store timestamps and thumbnails in JSON and reject pickled entries.
 - Content YAML validation uses Pydantic v2 schemas in
   `src/signage/content/lint.py`, shared by `scripts/render_content.py`,
   `manage.py loadcontent` and admin YAML imports.
